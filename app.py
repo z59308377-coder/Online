@@ -1,6 +1,7 @@
 import os
 import asyncio
 import hashlib
+import pickle
 from flask import Flask, request, render_template_string, session, redirect
 from telethon import TelegramClient
 from telethon.errors import SessionPasswordNeededError
@@ -8,8 +9,19 @@ from telethon.errors import SessionPasswordNeededError
 app = Flask(__name__)
 app.secret_key = os.environ.get("SECRET_KEY", "change-me-please-123456")
 
-# تخزين مؤقت للبيانات في الذاكرة
-pending = {}
+# دالة لحفظ واسترجاع البيانات في ملف عشان مفيش حاجة تضيع
+def save_data(data):
+    with open("user_data.pkl", "wb") as f:
+        pickle.dump(data, f)
+
+def load_data():
+    if os.path.exists("user_data.pkl"):
+        try:
+            with open("user_data.pkl", "rb") as f:
+                return pickle.load(f)
+        except:
+            return {}
+    return {}
 
 HTML_MAIN = """
 <!DOCTYPE html>
@@ -97,13 +109,14 @@ input { width: 100%; padding: 16px; margin: 20px 0; background: #0f1322; border:
 input:focus { border-color: #5d9eff; outline: none; }
 button { width: 100%; padding: 16px; background: #5d9eff; color: #0c0f1e; border: none; border-radius: 14px; font-size: 18px; font-weight: bold; cursor: pointer; }
 h3 { color: #5d9eff; }
+.error { color: #ff6b6b; margin: 10px 0; }
 </style>
 </head>
 <body>
 <div class="container">
 <h3>🔐 التحقق بخطوتين</h3>
 <p style="color: #b0c4ff;">أدخل كلمة سر التحقق بخطوتين</p>
-{% if error %}<div class="error" style="color:#ff6b6b">{{ error }}</div>{% endif %}
+{% if error %}<div class="error">{{ error }}</div>{% endif %}
 <form method="POST" action="/verify_2fa">
 <input type="password" name="password" placeholder="كلمة السر" required autofocus>
 <button type="submit">🚀 تنشيط</button>
@@ -133,7 +146,7 @@ a.btn { display: inline-block; background: #5d9eff; color: #0c0f1e; padding: 12p
 <h2>✅ تم بنجاح!</h2>
 <p class="green">🟢 الحساب متصل الآن 24/7</p>
 <p style="color: #b0c4ff; margin-top: 20px;">الحساب هيفضل أونلاين طول ما السيرفر شغال على Render.</p>
-<p style="color: #8a9bcf; font-size: 13px; margin-top: 15px;">ملاحظة: Render المجاني بينام بعد 15 دقيقة خمول. عشان تمنعه ينام، ضع رابط الموقع في cron-job.org كل 10 دقايق.</p>
+<p style="color: #8a9bcf; font-size: 13px; margin-top: 15px;">ملاحظة: ضع رابط الموقع في cron-job.org كل 10 دقايق عشان السيرفر مينامش.</p>
 <code>{{ base_url }}/keepalive</code>
 <a href="https://cron-job.org" target="_blank" class="btn">🔗 فتح cron-job.org</a>
 </div>
@@ -169,20 +182,25 @@ def send_code():
         await client.connect()
         result = await client.send_code_request(phone)
         await client.disconnect()
-        return result
+        return result.phone_code_hash
     
     try:
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
-        loop.run_until_complete(send())
+        phone_code_hash = loop.run_until_complete(send())
         loop.close()
     except Exception as e:
         return render_template_string(HTML_MAIN, error=f"خطأ: {str(e)}")
     
-    session["phone"] = phone
-    session["api_id"] = api_id
-    session["api_hash"] = api_hash
-    session["session_name"] = session_name
+    # حفظ البيانات في ملف عشان مفيش حاجة تضيع
+    data = {
+        "phone": phone,
+        "api_id": api_id,
+        "api_hash": api_hash,
+        "session_name": session_name,
+        "phone_code_hash": phone_code_hash
+    }
+    save_data(data)
     
     return render_template_string(HTML_CODE)
 
@@ -192,19 +210,22 @@ def verify_code():
     if not code:
         return render_template_string(HTML_CODE, error="الكود مطلوب")
     
-    phone = session.get("phone")
-    api_id = session.get("api_id")
-    api_hash = session.get("api_hash")
-    session_name = session.get("session_name")
-    
-    if not all([phone, api_id, api_hash, session_name]):
+    data = load_data()
+    if not data:
         return redirect("/")
+        
+    phone = data.get("phone")
+    api_id = data.get("api_id")
+    api_hash = data.get("api_hash")
+    session_name = data.get("session_name")
+    phone_code_hash = data.get("phone_code_hash")
     
     async def verify():
         client = make_client(api_id, api_hash, session_name)
         await client.connect()
         try:
-            await client.sign_in(phone, code)
+            # بنبعت الكود ومعاه الـ hash اللي اتخزن
+            await client.sign_in(phone=phone, code=code, phone_code_hash=phone_code_hash)
             await client.disconnect()
             return "ok"
         except SessionPasswordNeededError:
@@ -236,10 +257,13 @@ def verify_2fa():
     if not password:
         return render_template_string(HTML_2FA, error="كلمة السر مطلوبة")
     
-    phone = session.get("phone")
-    api_id = session.get("api_id")
-    api_hash = session.get("api_hash")
-    session_name = session.get("session_name")
+    data = load_data()
+    if not data:
+        return redirect("/")
+        
+    api_id = data.get("api_id")
+    api_hash = data.get("api_hash")
+    session_name = data.get("session_name")
     
     async def verify():
         client = make_client(api_id, api_hash, session_name)
