@@ -1,197 +1,148 @@
 import os
 import asyncio
-import hashlib
-import pickle
 import threading
 import time
 from flask import Flask, request, render_template_string, redirect
 from telethon import TelegramClient
+from telethon.sessions import StringSession
 from telethon.errors import SessionPasswordNeededError
+from pymongo import MongoClient
 
 app = Flask(__name__)
 app.secret_key = os.environ.get("SECRET_KEY", "change-me-please-123456")
 
-# متغير عام عشان نحفظ فيه العميل (Client) عشان يفضل شغال في الخلفية
-active_client = None
+# الاتصال بقاعدة البيانات
+MONGO_URL = os.environ.get("MONGO_URL", "")
+db = None
+if MONGO_URL:
+    try:
+        client = MongoClient(MONGO_URL)
+        db = client["telegram_bot"]
+        collection = db["sessions"]
+    except Exception as e:
+        print("Mongo error:", e)
+
+def get_db():
+    return collection if db is not None else None
 
 def save_data(data):
-    with open("user_data.pkl", "wb") as f:
-        pickle.dump(data, f)
+    coll = get_db()
+    if coll is not None:
+        coll.update_one({"_id": "main"}, {"$set": data}, upsert=True)
 
 def load_data():
-    if os.path.exists("user_data.pkl"):
-        try:
-            with open("user_data.pkl", "rb") as f:
-                return pickle.load(f)
-        except:
-            return {}
+    coll = get_db()
+    if coll is not None:
+        return coll.find_one({"_id": "main"}) or {}
     return {}
 
-# دالة الخلفية اللي هتفضل ماسكة الحساب أونلاين
+# الجزء الخاص بتشغيل الحساب في الخلفية 24/7
+active_client = None
 def keep_online():
     global active_client
     while True:
-        data = load_data()
-        if data:
-            try:
+        try:
+            data = load_data()
+            if data and data.get("is_active"):
                 api_id = data.get("api_id")
                 api_hash = data.get("api_hash")
-                session_name = data.get("session_name")
                 
                 if active_client is None:
-                    # تشغيل العميل
-                    active_client = TelegramClient(session_name, api_id, api_hash)
+                    session_str = data.get("session_string")
+                    active_client = TelegramClient(StringSession(session_str), api_id, api_hash)
                     active_client.connect()
-                    print("Background Client Connected!")
                 
-                # بنبعت أمر لتيليجرام إننا أونلاين (بيتكرر كل 60 ثانية)
                 if active_client.is_connected():
                     try:
                         active_client.loop.run_until_complete(active_client.catch_up())
                     except:
                         pass
-                        
-            except Exception as e:
-                print(f"Background error: {e}")
-                active_client = None
+        except Exception as e:
+            print("Background error:", e)
+            active_client = None
         
-        time.sleep(60) # بيفضل يكرر كل دقيقة
+        time.sleep(40)
 
-# تشغيل دالة الخلفية أول ما السيرفر يقوم
+# تشغيل الخلفية بمجرد اشتغال السيرفر
 threading.Thread(target=keep_online, daemon=True).start()
 
 HTML_MAIN = """
 <!DOCTYPE html>
 <html dir="rtl" lang="ar">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>حافظ على حسابك أونلاين 24/7</title>
+<meta charset="UTF-8"><title>ابق متصل 24/7</title>
 <style>
-* { box-sizing: border-box; }
-body { font-family: 'Segoe UI', Tahoma, sans-serif; background: linear-gradient(135deg, #0c0f1e 0%, #1a1f35 100%); display: flex; justify-content: center; align-items: center; min-height: 100vh; margin: 0; padding: 20px; }
-.container { background: #1e243b; padding: 35px 30px; border-radius: 24px; width: 100%; max-width: 480px; color: #fff; border: 1px solid #2f3a6b; }
-h2 { text-align: center; margin-bottom: 30px; color: #5d9eff; font-size: 24px; }
-label { display: block; margin-bottom: 8px; font-size: 14px; color: #b0c4ff; }
-input { width: 100%; padding: 14px 16px; margin-bottom: 20px; border: 2px solid #2f3a6b; border-radius: 14px; background: #0f1322; color: #fff; font-size: 16px; }
-input:focus { outline: none; border-color: #5d9eff; }
+body { font-family: 'Segoe UI'; background: linear-gradient(135deg, #0c0f1e 0%, #1a1f35 100%); display: flex; justify-content: center; align-items: center; min-height: 100vh; margin: 0; padding: 20px; }
+.container { background: #1e243b; padding: 35px 30px; border-radius: 24px; width: 100%; max-width: 480px; color: #fff; border: 1px solid #2f3a6b; text-align:center;}
+h2 { color: #5d9eff; }
+input { width: 100%; padding: 14px; margin-bottom: 20px; border: 2px solid #2f3a6b; border-radius: 14px; background: #0f1322; color: #fff; font-size: 16px; text-align:left; box-sizing: border-box;}
 button { width: 100%; padding: 16px; background: #5d9eff; color: #0c0f1e; border: none; border-radius: 14px; font-size: 18px; font-weight: bold; cursor: pointer; }
-button:hover { background: #7dafff; }
-.note { margin-top: 25px; font-size: 13px; color: #8a9bcf; text-align: center; background: #0f1322; padding: 14px; border-radius: 14px; }
-.note a { color: #5d9eff; text-decoration: none; }
 .error { color: #ff6b6b; background: #2a1520; padding: 15px; border-radius: 10px; margin-bottom: 20px; }
 </style>
 </head>
-<body>
-<div class="container">
+<body><div class="container">
 <h2>⚡ ابقَ متصل 24/7</h2>
 {% if error %}<div class="error">{{ error }}</div>{% endif %}
 <form method="POST" action="/send_code">
-<label>📱 رقم التليفون</label>
 <input type="text" name="phone" placeholder="+201234567890" required>
-<label>🆔 API ID</label>
 <input type="number" name="api_id" placeholder="1234567" required>
-<label>🔑 API Hash</label>
 <input type="text" name="api_hash" placeholder="a1b2c3d4e5f6..." required>
-<button type="submit">🚀 إرسال كود التحقق</button>
+<button type="submit">🚀 إرسال الكود</button>
 </form>
-<div class="note">
-📋 من <a href="https://my.telegram.org/apps" target="_blank">my.telegram.org/apps</a>
-</div>
-</div>
-</body>
-</html>
+</div></body></html>
 """
 
 HTML_CODE = """
-<!DOCTYPE html>
-<html dir="rtl" lang="ar">
-<head>
-<meta charset="UTF-8">
-<title>كود التحقق</title>
+<!DOCTYPE html><html dir="rtl" lang="ar"><head><meta charset="UTF-8"><title>كود التحقق</title>
 <style>
 body { font-family: 'Segoe UI'; background: linear-gradient(135deg, #0c0f1e 0%, #1a1f35 100%); display: flex; justify-content: center; align-items: center; min-height: 100vh; margin: 0; }
 .container { background: #1e243b; padding: 35px; border-radius: 24px; max-width: 420px; text-align: center; color: #fff; border: 1px solid #2f3a6b; }
-input { width: 100%; padding: 16px; margin: 20px 0; background: #0f1322; border: 2px solid #2f3a6b; color: #fff; border-radius: 14px; font-size: 24px; text-align: center; letter-spacing: 8px; }
-input:focus { border-color: #5d9eff; outline: none; }
+input { width: 100%; padding: 16px; margin: 20px 0; background: #0f1322; border: 2px solid #2f3a6b; color: #fff; border-radius: 14px; font-size: 24px; text-align: center; letter-spacing: 8px; box-sizing: border-box;}
 button { width: 100%; padding: 16px; background: #5d9eff; color: #0c0f1e; border: none; border-radius: 14px; font-size: 18px; font-weight: bold; cursor: pointer; }
-h3 { color: #5d9eff; }
 .error { color: #ff6b6b; margin: 10px 0; }
-</style>
-</head>
-<body>
-<div class="container">
-<h3>📲 كود التحقق</h3>
-<p style="color: #b0c4ff;">تم إرسال الكود إلى تيليجرام</p>
+</style></head><body><div class="container">
+<h3 style="color:#5d9eff;">📲 كود التحقق</h3>
 {% if error %}<div class="error">{{ error }}</div>{% endif %}
 <form method="POST" action="/verify_code">
 <input type="text" name="code" placeholder="12345" required autofocus>
 <button type="submit">✅ تأكيد</button>
-</form>
-</div>
-</body>
-</html>
+</form></div></body></html>
 """
 
 HTML_2FA = """
-<!DOCTYPE html>
-<html dir="rtl" lang="ar">
-<head>
-<meta charset="UTF-8">
-<title>كلمة سر التحقق</title>
+<!DOCTYPE html><html dir="rtl" lang="ar"><head><meta charset="UTF-8"><title>كلمة السر</title>
 <style>
 body { font-family: 'Segoe UI'; background: linear-gradient(135deg, #0c0f1e 0%, #1a1f35 100%); display: flex; justify-content: center; align-items: center; min-height: 100vh; margin: 0; }
 .container { background: #1e243b; padding: 35px; border-radius: 24px; max-width: 420px; text-align: center; color: #fff; border: 1px solid #2f3a6b; }
-input { width: 100%; padding: 16px; margin: 20px 0; background: #0f1322; border: 2px solid #2f3a6b; color: #fff; border-radius: 14px; font-size: 18px; text-align: center; }
-input:focus { border-color: #5d9eff; outline: none; }
+input { width: 100%; padding: 16px; margin: 20px 0; background: #0f1322; border: 2px solid #2f3a6b; color: #fff; border-radius: 14px; font-size: 18px; text-align: center; box-sizing: border-box;}
 button { width: 100%; padding: 16px; background: #5d9eff; color: #0c0f1e; border: none; border-radius: 14px; font-size: 18px; font-weight: bold; cursor: pointer; }
-h3 { color: #5d9eff; }
 .error { color: #ff6b6b; margin: 10px 0; }
-</style>
-</head>
-<body>
-<div class="container">
-<h3>🔐 التحقق بخطوتين</h3>
-<p style="color: #b0c4ff;">أدخل كلمة سر التحقق بخطوتين</p>
+</style></head><body><div class="container">
+<h3 style="color:#5d9eff;">🔐 التحقق بخطوتين</h3>
 {% if error %}<div class="error">{{ error }}</div>{% endif %}
 <form method="POST" action="/verify_2fa">
 <input type="password" name="password" placeholder="كلمة السر" required autofocus>
 <button type="submit">🚀 تنشيط</button>
-</form>
-</div>
-</body>
-</html>
+</form></div></body></html>
 """
 
 HTML_SUCCESS = """
-<!DOCTYPE html>
-<html dir="rtl" lang="ar">
-<head>
-<meta charset="UTF-8">
-<title>تم بنجاح</title>
+<!DOCTYPE html><html dir="rtl" lang="ar"><head><meta charset="UTF-8"><title>تم بنجاح</title>
 <style>
 body { font-family: 'Segoe UI'; background: linear-gradient(135deg, #0c0f1e 0%, #1a1f35 100%); display: flex; justify-content: center; align-items: center; min-height: 100vh; margin: 0; padding: 20px; }
 .container { background: #1e243b; padding: 35px; border-radius: 24px; max-width: 500px; text-align: center; color: #fff; border: 1px solid #2f3a6b; }
-h2 { color: #5d9eff; }
+h2 { color: #5d9eff; } .green { color: #00c853; font-size: 18px; }
 code { background: #151b30; padding: 12px; border-radius: 10px; display: block; direction: ltr; color: #5d9eff; border: 1px solid #2f3a6b; margin: 15px 0; word-break: break-all; text-align: left; font-size: 13px; }
-a.btn { display: inline-block; background: #5d9eff; color: #0c0f1e; padding: 12px 25px; border-radius: 30px; text-decoration: none; font-weight: bold; margin-top: 10px; }
-.green { color: #00c853; font-size: 18px; }
-</style>
-</head>
-<body>
-<div class="container">
+</style></head><body><div class="container">
 <h2>✅ تم بنجاح!</h2>
 <p class="green">🟢 الحساب متصل الآن 24/7</p>
-<p style="color: #b0c4ff; margin-top: 20px;">الحساب هيفضل أونلاين طول ما السيرفر شغال على Render.</p>
+<p style="color: #b0c4ff; margin-top: 20px;">الحساب هيفضل أونلاين طول ما السيرفر شغال.</p>
 <code>{{ base_url }}/keepalive</code>
-<a href="https://cron-job.org" target="_blank" class="btn">🔗 فتح cron-job.org</a>
-</div>
-</body>
-</html>
+</div></body></html>
 """
 
-def make_client(api_id, api_hash, session_name):
-    return TelegramClient(session_name, api_id, api_hash)
+def make_client(api_id, api_hash):
+    return TelegramClient(StringSession(), api_id, api_hash)
 
 @app.route("/")
 def index():
@@ -205,38 +156,29 @@ def send_code():
     
     if not phone or not api_id or not api_hash:
         return render_template_string(HTML_MAIN, error="كل الحقول مطلوبة")
-    
     try:
         api_id = int(api_id)
     except:
         return render_template_string(HTML_MAIN, error="API ID لازم يكون رقم")
     
-    session_name = f"session_{hashlib.md5(phone.encode()).hexdigest()}"
-    
     async def send():
-        client = make_client(api_id, api_hash, session_name)
+        client = make_client(api_id, api_hash)
         await client.connect()
         result = await client.send_code_request(phone)
+        session_string = client.session.save()
         await client.disconnect()
-        return result.phone_code_hash
+        return result.phone_code_hash, session_string
     
     try:
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
-        phone_code_hash = loop.run_until_complete(send())
+        hash_code, session_str = loop.run_until_complete(send())
         loop.close()
     except Exception as e:
         return render_template_string(HTML_MAIN, error=f"خطأ: {str(e)}")
     
-    data = {
-        "phone": phone,
-        "api_id": api_id,
-        "api_hash": api_hash,
-        "session_name": session_name,
-        "phone_code_hash": phone_code_hash
-    }
+    data = {"phone": phone, "api_id": api_id, "api_hash": api_hash, "phone_code_hash": hash_code, "session_string": session_str, "is_active": False}
     save_data(data)
-    
     return render_template_string(HTML_CODE)
 
 @app.route("/verify_code", methods=["POST"])
@@ -246,43 +188,46 @@ def verify_code():
         return render_template_string(HTML_CODE, error="الكود مطلوب")
     
     data = load_data()
-    if not data:
+    if not data or not data.get("phone"):
         return redirect("/")
         
     phone = data.get("phone")
     api_id = data.get("api_id")
     api_hash = data.get("api_hash")
-    session_name = data.get("session_name")
     phone_code_hash = data.get("phone_code_hash")
     
     async def verify():
-        client = make_client(api_id, api_hash, session_name)
+        client = TelegramClient(StringSession(data.get("session_string")), api_id, api_hash)
         await client.connect()
         try:
             await client.sign_in(phone=phone, code=code, phone_code_hash=phone_code_hash)
+            session_string = client.session.save()
             await client.disconnect()
-            return "ok"
+            return "ok", session_string
         except SessionPasswordNeededError:
             await client.disconnect()
-            return "2fa"
+            return "2fa", None
         except Exception as e:
             await client.disconnect()
-            return f"error:{str(e)}"
+            return f"error:{str(e)}", None
     
     try:
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
-        result = loop.run_until_complete(verify())
+        res, new_session = loop.run_until_complete(verify())
         loop.close()
     except Exception as e:
         return render_template_string(HTML_CODE, error=f"خطأ: {str(e)}")
     
-    if result == "ok":
+    if res == "ok":
+        data["session_string"] = new_session
+        data["is_active"] = True
+        save_data(data)
         return redirect("/success")
-    elif result == "2fa":
+    elif res == "2fa":
         return render_template_string(HTML_2FA)
-    elif result.startswith("error:"):
-        return render_template_string(HTML_CODE, error=result[6:])
+    elif res.startswith("error:"):
+        return render_template_string(HTML_CODE, error=res[6:])
     return redirect("/")
 
 @app.route("/verify_2fa", methods=["POST"])
@@ -292,35 +237,38 @@ def verify_2fa():
         return render_template_string(HTML_2FA, error="كلمة السر مطلوبة")
     
     data = load_data()
-    if not data:
+    if not data or not data.get("phone"):
         return redirect("/")
         
     api_id = data.get("api_id")
     api_hash = data.get("api_hash")
-    session_name = data.get("session_name")
     
     async def verify():
-        client = make_client(api_id, api_hash, session_name)
+        client = TelegramClient(StringSession(data.get("session_string")), api_id, api_hash)
         await client.connect()
         try:
             await client.sign_in(password=password)
+            session_string = client.session.save()
             await client.disconnect()
-            return "ok"
+            return "ok", session_string
         except Exception as e:
             await client.disconnect()
-            return f"error:{str(e)}"
+            return f"error:{str(e)}", None
     
     try:
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
-        result = loop.run_until_complete(verify())
+        res, new_session = loop.run_until_complete(verify())
         loop.close()
     except Exception as e:
         return render_template_string(HTML_2FA, error=f"خطأ: {str(e)}")
     
-    if result == "ok":
+    if res == "ok":
+        data["session_string"] = new_session
+        data["is_active"] = True
+        save_data(data)
         return redirect("/success")
-    return render_template_string(HTML_2FA, error=result[6:])
+    return render_template_string(HTML_2FA, error=res[6:])
 
 @app.route("/success")
 def success():
@@ -330,10 +278,6 @@ def success():
 @app.route("/keepalive")
 def keepalive():
     return "OK", 200
-
-@app.route("/status")
-def status():
-    return {"status": "running"}, 200
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5000))
