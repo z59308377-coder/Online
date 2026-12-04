@@ -2,14 +2,18 @@ import os
 import asyncio
 import hashlib
 import pickle
-from flask import Flask, request, render_template_string, session, redirect
+import threading
+import time
+from flask import Flask, request, render_template_string, redirect
 from telethon import TelegramClient
 from telethon.errors import SessionPasswordNeededError
 
 app = Flask(__name__)
 app.secret_key = os.environ.get("SECRET_KEY", "change-me-please-123456")
 
-# دالة لحفظ واسترجاع البيانات في ملف عشان مفيش حاجة تضيع
+# متغير عام عشان نحفظ فيه العميل (Client) عشان يفضل شغال في الخلفية
+active_client = None
+
 def save_data(data):
     with open("user_data.pkl", "wb") as f:
         pickle.dump(data, f)
@@ -22,6 +26,39 @@ def load_data():
         except:
             return {}
     return {}
+
+# دالة الخلفية اللي هتفضل ماسكة الحساب أونلاين
+def keep_online():
+    global active_client
+    while True:
+        data = load_data()
+        if data:
+            try:
+                api_id = data.get("api_id")
+                api_hash = data.get("api_hash")
+                session_name = data.get("session_name")
+                
+                if active_client is None:
+                    # تشغيل العميل
+                    active_client = TelegramClient(session_name, api_id, api_hash)
+                    active_client.connect()
+                    print("Background Client Connected!")
+                
+                # بنبعت أمر لتيليجرام إننا أونلاين (بيتكرر كل 60 ثانية)
+                if active_client.is_connected():
+                    try:
+                        active_client.loop.run_until_complete(active_client.catch_up())
+                    except:
+                        pass
+                        
+            except Exception as e:
+                print(f"Background error: {e}")
+                active_client = None
+        
+        time.sleep(60) # بيفضل يكرر كل دقيقة
+
+# تشغيل دالة الخلفية أول ما السيرفر يقوم
+threading.Thread(target=keep_online, daemon=True).start()
 
 HTML_MAIN = """
 <!DOCTYPE html>
@@ -146,7 +183,6 @@ a.btn { display: inline-block; background: #5d9eff; color: #0c0f1e; padding: 12p
 <h2>✅ تم بنجاح!</h2>
 <p class="green">🟢 الحساب متصل الآن 24/7</p>
 <p style="color: #b0c4ff; margin-top: 20px;">الحساب هيفضل أونلاين طول ما السيرفر شغال على Render.</p>
-<p style="color: #8a9bcf; font-size: 13px; margin-top: 15px;">ملاحظة: ضع رابط الموقع في cron-job.org كل 10 دقايق عشان السيرفر مينامش.</p>
 <code>{{ base_url }}/keepalive</code>
 <a href="https://cron-job.org" target="_blank" class="btn">🔗 فتح cron-job.org</a>
 </div>
@@ -192,7 +228,6 @@ def send_code():
     except Exception as e:
         return render_template_string(HTML_MAIN, error=f"خطأ: {str(e)}")
     
-    # حفظ البيانات في ملف عشان مفيش حاجة تضيع
     data = {
         "phone": phone,
         "api_id": api_id,
@@ -224,7 +259,6 @@ def verify_code():
         client = make_client(api_id, api_hash, session_name)
         await client.connect()
         try:
-            # بنبعت الكود ومعاه الـ hash اللي اتخزن
             await client.sign_in(phone=phone, code=code, phone_code_hash=phone_code_hash)
             await client.disconnect()
             return "ok"
