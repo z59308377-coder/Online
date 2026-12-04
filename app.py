@@ -14,6 +14,7 @@ app.secret_key = os.environ.get("SECRET_KEY", "change-me-please-123456")
 # الاتصال بقاعدة البيانات
 MONGO_URL = os.environ.get("MONGO_URL", "")
 db = None
+collection = None
 if MONGO_URL:
     try:
         client = MongoClient(MONGO_URL)
@@ -23,7 +24,7 @@ if MONGO_URL:
         print("Mongo error:", e)
 
 def get_db():
-    return collection if db is not None else None
+    return collection
 
 def save_data(data):
     coll = get_db()
@@ -36,21 +37,29 @@ def load_data():
         return coll.find_one({"_id": "main"}) or {}
     return {}
 
-# الجزء الخاص بتشغيل الحساب في الخلفية 24/7
+# ==========================================
+# تشغيل الحساب في الخلفية 24/7
+# ==========================================
 active_client = None
-def keep_online():
+
+def start_background():
     global active_client
     while True:
         try:
             data = load_data()
-            if data and data.get("is_active"):
+            if data and data.get("is_active") and data.get("session_string"):
                 api_id = data.get("api_id")
                 api_hash = data.get("api_hash")
+                session_str = data.get("session_string")
                 
-                if active_client is None:
-                    session_str = data.get("session_string")
+                if active_client is None or not active_client.is_connected():
+                    if active_client is not None:
+                        try: active_client.disconnect()
+                        except: pass
+                    
                     active_client = TelegramClient(StringSession(session_str), api_id, api_hash)
                     active_client.connect()
+                    print("Background Client Connected Successfully!")
                 
                 if active_client.is_connected():
                     try:
@@ -61,11 +70,13 @@ def keep_online():
             print("Background error:", e)
             active_client = None
         
-        time.sleep(40)
+        time.sleep(30)
 
-# تشغيل الخلفية بمجرد اشتغال السيرفر
-threading.Thread(target=keep_online, daemon=True).start()
+threading.Thread(target=start_background, daemon=True).start()
 
+# ==========================================
+# صفحات الـ HTML
+# ==========================================
 HTML_MAIN = """
 <!DOCTYPE html>
 <html dir="rtl" lang="ar">
@@ -144,6 +155,9 @@ code { background: #151b30; padding: 12px; border-radius: 10px; display: block; 
 def make_client(api_id, api_hash):
     return TelegramClient(StringSession(), api_id, api_hash)
 
+# ==========================================
+# المسارات (Routes)
+# ==========================================
 @app.route("/")
 def index():
     return render_template_string(HTML_MAIN)
@@ -278,6 +292,18 @@ def success():
 @app.route("/keepalive")
 def keepalive():
     return "OK", 200
+
+@app.route("/status")
+def status():
+    global active_client
+    data = load_data()
+    is_active = data.get("is_active", False) if data else False
+    is_connected = active_client.is_connected() if active_client else False
+    return {
+        "is_active_in_db": is_active,
+        "is_connected_in_bg": is_connected,
+        "client_exists": active_client is not None
+    }, 200
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5000))
