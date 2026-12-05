@@ -10,21 +10,22 @@ from telegram.ext import (
     Application, MessageHandler, ContextTypes, filters
 )
 
-# ================== الإعدادات الأساسية فقط ==================
+# ================== الإعدادات الأساسية ==================
 BOT_TOKEN = "8272038624:AAHfbYAOlU-vzvjzKv2mZG6KEwBzM6vMVkk"  # ⚠️ غيّره
 OWNER_ID  = 7305720183
 
-CONFIG_FILE = "config.json"   # لحفظ API_ID / API_HASH / SESSION
+CONFIG_FILE = "config.json"
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger(__name__)
 
+# ================== الحالة العامة ==================
 user_client = None
 keep_online_task = None
-CFG = {}  # الإعدادات المحفوظة
+CFG = {}
 
 
-# ================== حفظ / تحميل الإعدادات ==================
+# ================== حفظ / تحميل ==================
 def load_cfg():
     global CFG
     if os.path.exists(CONFIG_FILE):
@@ -33,6 +34,10 @@ def load_cfg():
                 CFG = json.load(f)
         except Exception:
             CFG = {}
+    # لو فيه Session في Env خليه ياخده
+    env_session = os.environ.get("SESSION_STRING")
+    if env_session:
+        CFG["session"] = env_session
     return CFG
 
 
@@ -44,7 +49,7 @@ def save_cfg():
         log.warning(f"save_cfg: {e}")
 
 
-# ================== Telethon client ==================
+# ================== Telethon ==================
 def build_client():
     global user_client
     api_id = CFG.get("api_id")
@@ -77,7 +82,7 @@ async def _keep_online_loop():
 async def start_online():
     global keep_online_task
     if not user_client:
-        return "❌ مفيش عميل. ابعت: api_id"
+        return "❌ مفيش عميل. ابعت: اعداد"
     await user_client.connect()
     if not await user_client.is_user_authorized():
         return "❌ مش مسجل. ابعت: تسجيل"
@@ -86,15 +91,28 @@ async def start_online():
     return "✅ الحساب أونلاين 24/7"
 
 
+async def _finish_login(update: Update):
+    CFG["session"] = user_client.session.save()
+    save_cfg()
+    await update.message.reply_text(
+        "✅ تم تسجيل الدخول!\n\n"
+        "🔑 SESSION_STRING (احفظه على Render Env Vars):\n\n"
+        f"`{CFG['session']}`",
+        parse_mode="Markdown"
+    )
+    msg = await start_online()
+    await update.message.reply_text(msg)
+
+
 # ================== المعالج الرئيسي ==================
 @owner_only
 async def handle_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    global user_client
+    global user_client, keep_online_task
     text = update.message.text.strip()
     low = text.lower()
     state = ctx.user_data.get("state")
 
-    # ============ تدفق الإعداد الأول ============
+    # ============ إعداد أول مرة ============
     if state == "wait_api_id":
         if not text.isdigit():
             await update.message.reply_text("❌ api_id لازم أرقام. جرب تاني:")
@@ -110,13 +128,10 @@ async def handle_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         save_cfg()
         build_client()
         ctx.user_data["state"] = None
-        await update.message.reply_text(
-            "✅ api_hash اتحفظ.\n"
-            "دلوقتي ابعت: تسجيل"
-        )
+        await update.message.reply_text("✅ api_hash اتحفظ.\nدلوقتي ابعت: تسجيل")
         return
 
-    # ============ تدفق تسجيل الدخول ============
+    # ============ تسجيل الدخول ============
     if state == "wait_phone":
         ctx.user_data["phone"] = text
         try:
@@ -149,7 +164,6 @@ async def handle_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             await update.message.reply_text(f"⚠️ {e}")
         return
 
-    # ============ استقبال SESSION_STRING جاهز (لو ضاع الملف) ============
     if state == "wait_session":
         CFG["session"] = text
         save_cfg()
@@ -159,7 +173,7 @@ async def handle_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("✅ Session اتحفظ.\n" + msg)
         return
 
-    # ============ الأوامر النصية ============
+    # ============ الأوامر ============
     if low in ("api_id", "اعداد", "setup", "/setup"):
         if CFG.get("api_id") and CFG.get("api_hash"):
             await update.message.reply_text(
@@ -195,9 +209,7 @@ async def handle_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             )
         else:
             ctx.user_data["state"] = "wait_session"
-            await update.message.reply_text(
-                "📥 ابعت SESSION_STRING اللي حفظته قبل كده:"
-            )
+            await update.message.reply_text("📥 ابعت SESSION_STRING اللي حفظته قبل كده:")
         return
 
     if low in ("حالة", "status", "/status"):
@@ -205,8 +217,7 @@ async def handle_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             await update.message.reply_text("❌ مش معد. ابعت: اعداد")
             return
         try:
-            ok = await user_client.is_user_authorized()
-            if ok:
+            if await user_client.is_user_authorized():
                 me = await user_client.get_me()
                 await update.message.reply_text(
                     f"✅ مسجل: {me.first_name}\n🆔 {me.id}\n"
@@ -224,7 +235,6 @@ async def handle_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         return
 
     if low in ("اوفلاين", "offline", "/offline"):
-        global keep_online_task
         try:
             if keep_online_task:
                 keep_online_task.cancel()
@@ -259,31 +269,16 @@ async def handle_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             await update.message.reply_text(f"⚠️ {e}")
         return
 
-    # ============ مساعدة ============
     await update.message.reply_text(
         "الأوامر:\n"
         "• اعداد — إعداد api_id + api_hash\n"
-        "• تسجيل — تسجيل الدخول برقمك\n"
+        "• تسجيل — تسجيل الدخول\n"
         "• session — عرض/استرجاع SESSION_STRING\n"
         "• حالة — حالة الحساب\n"
         "• اونلاين / اوفلاين\n"
         "• ارسل @user النص\n"
         "• خروج — مسح الجلسة"
     )
-
-
-async def _finish_login(update: Update):
-    """يحفظ الـ session ويبعتللك إياه"""
-    CFG["session"] = user_client.session.save()
-    save_cfg()
-    await update.message.reply_text(
-        "✅ تم تسجيل الدخول!\n\n"
-        "🔑 SESSION_STRING (احفظه على Render Env Vars):\n\n"
-        f"`{CFG['session']}`",
-        parse_mode="Markdown"
-    )
-    msg = await start_online()
-    await update.message.reply_text(msg)
 
 
 # ================== تشغيل ==================
@@ -299,9 +294,7 @@ async def post_init(app: Application):
                     OWNER_ID, "🚀 البوت شغال + الحساب أونلاين (Session محفوظ)"
                 )
             else:
-                await app.bot.send_message(
-                    OWNER_ID, "🚀 البوت شغال. ابعت: تسجيل"
-                )
+                await app.bot.send_message(OWNER_ID, "🚀 البوت شغال. ابعت: تسجيل")
         except Exception as e:
             await app.bot.send_message(OWNER_ID, f"🚀 البوت شغال\n⚠️ {e}")
     else:
