@@ -11,71 +11,95 @@ from pymongo import MongoClient
 app = Flask(__name__)
 app.secret_key = os.environ.get("SECRET_KEY", "change-me-please-123456")
 
-# الاتصال بقاعدة البيانات
+# ==========================================
+# إعداد قاعدة البيانات (MongoDB)
+# ==========================================
 MONGO_URL = os.environ.get("MONGO_URL", "")
 db = None
 collection = None
-if MONGO_URL:
-    try:
-        client = MongoClient(MONGO_URL)
-        db = client["telegram_bot"]
-        collection = db["sessions"]
-    except Exception as e:
-        print("Mongo error:", e)
 
-def get_db():
-    return collection
+def init_db():
+    global db, collection
+    if MONGO_URL:
+        try:
+            client = MongoClient(MONGO_URL, serverSelectionTimeoutMS=5000)
+            db = client["telegram_bot"]
+            collection = db["sessions"]
+            print("✅ DB Connected Successfully")
+        except Exception as e:
+            print("❌ Mongo error:", e)
+
+# بنشغل الاتصال
+init_db()
 
 def save_data(data):
-    coll = get_db()
-    if coll is not None:
-        coll.update_one({"_id": "main"}, {"$set": data}, upsert=True)
+    if collection is not None:
+        collection.update_one({"_id": "main"}, {"$set": data}, upsert=True)
 
 def load_data():
-    coll = get_db()
-    if coll is not None:
-        return coll.find_one({"_id": "main"}) or {}
+    if collection is not None:
+        return collection.find_one({"_id": "main"}) or {}
     return {}
 
 # ==========================================
-# تشغيل الحساب في الخلفية 24/7
+# الخلفية 24/7 (ماسكة الحساب أونلاين)
 # ==========================================
 active_client = None
 
 def start_background():
     global active_client
+    print("🚀 Background Thread Started...")
+    time.sleep(5) # استنى السيرفر ياخد نفسه
+    
     while True:
         try:
+            # لو الداتا بيز فصلت، نحاول نوصلها تاني
+            if collection is None:
+                init_db()
+                time.sleep(5)
+                continue
+
             data = load_data()
             if data and data.get("is_active") and data.get("session_string"):
                 api_id = data.get("api_id")
                 api_hash = data.get("api_hash")
                 session_str = data.get("session_string")
                 
+                # لو العميل مش موجود أو فصل، ننشئه من جديد
                 if active_client is None or not active_client.is_connected():
                     if active_client is not None:
                         try: active_client.disconnect()
                         except: pass
                     
+                    print("🔄 Trying to connect Telegram Client...")
                     active_client = TelegramClient(StringSession(session_str), api_id, api_hash)
                     active_client.connect()
-                    print("Background Client Connected Successfully!")
+                    print("✅ Telegram Client Connected!")
                 
+                # التأكد إنه شغال وبيستقبل
                 if active_client.is_connected():
                     try:
                         active_client.loop.run_until_complete(active_client.catch_up())
-                    except:
+                    except Exception as e:
                         pass
+            else:
+                # لو مفيش جلسة محفوظة، نقفل العميل
+                if active_client is not None:
+                    try: active_client.disconnect()
+                    except: pass
+                    active_client = None
+
         except Exception as e:
-            print("Background error:", e)
+            print("❌ Background Error:", e)
             active_client = None
         
-        time.sleep(30)
+        time.sleep(20) # كل 20 ثانية بيطمن
 
+# تشغيل الخلفية
 threading.Thread(target=start_background, daemon=True).start()
 
 # ==========================================
-# صفحات الـ HTML
+# صفحات الموقع (HTML)
 # ==========================================
 HTML_MAIN = """
 <!DOCTYPE html>
