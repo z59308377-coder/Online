@@ -1,328 +1,323 @@
 import os
+import json
 import asyncio
-import threading
-import time
-from flask import Flask, request, render_template_string, redirect
+import logging
 from telethon import TelegramClient
 from telethon.sessions import StringSession
-from telethon.errors import SessionPasswordNeededError
-from pymongo import MongoClient
+from telethon.tl.functions.account import UpdateStatusRequest
+from telegram import Update
+from telegram.ext import (
+    Application, MessageHandler, ContextTypes, filters
+)
 
-app = Flask(__name__)
-app.secret_key = os.environ.get("SECRET_KEY", "change-me-please-123456")
+# ================== الإعدادات الأساسية فقط ==================
+BOT_TOKEN = "8272038624:AAHfbYAOlU-vzvjzKv2mZG6KEwBzM6vMVkk"  # ⚠️ غيّره
+OWNER_ID  = 7305720183
 
-# ==========================================
-# إعداد قاعدة البيانات (MongoDB)
-# ==========================================
-MONGO_URL = os.environ.get("MONGO_URL", "")
-db = None
-collection = None
+CONFIG_FILE = "config.json"   # لحفظ API_ID / API_HASH / SESSION
 
-def init_db():
-    global db, collection
-    if MONGO_URL:
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+log = logging.getLogger(__name__)
+
+user_client = None
+keep_online_task = None
+CFG = {}  # الإعدادات المحفوظة
+
+
+# ================== حفظ / تحميل الإعدادات ==================
+def load_cfg():
+    global CFG
+    if os.path.exists(CONFIG_FILE):
         try:
-            client = MongoClient(MONGO_URL, serverSelectionTimeoutMS=5000)
-            db = client["telegram_bot"]
-            collection = db["sessions"]
-            print("✅ DB Connected Successfully")
-        except Exception as e:
-            print("❌ Mongo error:", e)
+            with open(CONFIG_FILE, "r") as f:
+                CFG = json.load(f)
+        except Exception:
+            CFG = {}
+    return CFG
 
-init_db()
 
-def save_data(data):
-    if collection is not None:
-        collection.update_one({"_id": "main"}, {"$set": data}, upsert=True)
-
-def load_data():
-    if collection is not None:
-        return collection.find_one({"_id": "main"}) or {}
-    return {}
-
-# ==========================================
-# نظام الاتصال بالحساب (الخلفية)
-# ==========================================
-active_client = None
-last_ping_time = 0
-
-def ensure_connected(force=False):
-    global active_client, last_ping_time
+def save_cfg():
     try:
-        if collection is None:
-            init_db()
-            
-        data = load_data()
-        if data and data.get("is_active") and data.get("session_string"):
-            api_id = data.get("api_id")
-            api_hash = data.get("api_hash")
-            session_str = data.get("session_string")
-            
-            # لو العميل مش موجود أو قافل، نشغله
-            if active_client is None or not active_client.is_connected():
-                if active_client is not None:
-                    try: active_client.disconnect()
-                    except: pass
-                
-                print("🔄 Trying to connect Telegram Client...")
-                active_client = TelegramClient(StringSession(session_str), api_id, api_hash)
-                active_client.connect()
-                print("✅ Telegram Client Connected!")
-                last_ping_time = time.time()
-            
-            # لو متصل، هنبعت ping كل 30 ثانية عشان يفضل صاحي
-            if active_client.is_connected():
-                if force or (time.time() - last_ping_time > 30):
-                    try:
-                        active_client.loop.run_until_complete(active_client.catch_up())
-                        last_ping_time = time.time()
-                    except Exception as e:
-                        print("Ping error:", e)
+        with open(CONFIG_FILE, "w") as f:
+            json.dump(CFG, f)
     except Exception as e:
-        print("❌ Connection Error:", e)
-        active_client = None
+        log.warning(f"save_cfg: {e}")
 
-@app.before_request
-def before_request():
-    ensure_connected()
 
-# ==========================================
-# صفحات الموقع (HTML)
-# ==========================================
-HTML_MAIN = """
-<!DOCTYPE html>
-<html dir="rtl" lang="ar">
-<head>
-<meta charset="UTF-8"><title>ابق متصل 24/7</title>
-<style>
-body { font-family: 'Segoe UI'; background: linear-gradient(135deg, #0c0f1e 0%, #1a1f35 100%); display: flex; justify-content: center; align-items: center; min-height: 100vh; margin: 0; padding: 20px; }
-.container { background: #1e243b; padding: 35px 30px; border-radius: 24px; width: 100%; max-width: 480px; color: #fff; border: 1px solid #2f3a6b; text-align:center;}
-h2 { color: #5d9eff; }
-input { width: 100%; padding: 14px; margin-bottom: 20px; border: 2px solid #2f3a6b; border-radius: 14px; background: #0f1322; color: #fff; font-size: 16px; text-align:left; box-sizing: border-box;}
-button { width: 100%; padding: 16px; background: #5d9eff; color: #0c0f1e; border: none; border-radius: 14px; font-size: 18px; font-weight: bold; cursor: pointer; }
-.error { color: #ff6b6b; background: #2a1520; padding: 15px; border-radius: 10px; margin-bottom: 20px; }
-</style>
-</head>
-<body><div class="container">
-<h2>⚡ ابقَ متصل 24/7</h2>
-{% if error %}<div class="error">{{ error }}</div>{% endif %}
-<form method="POST" action="/send_code">
-<input type="text" name="phone" placeholder="+201234567890" required>
-<input type="number" name="api_id" placeholder="1234567" required>
-<input type="text" name="api_hash" placeholder="a1b2c3d4e5f6..." required>
-<button type="submit">🚀 إرسال الكود</button>
-</form>
-</div></body></html>
-"""
+# ================== Telethon client ==================
+def build_client():
+    global user_client
+    api_id = CFG.get("api_id")
+    api_hash = CFG.get("api_hash")
+    session = CFG.get("session", "")
+    if not api_id or not api_hash:
+        user_client = None
+        return None
+    user_client = TelegramClient(StringSession(session), api_id, api_hash)
+    return user_client
 
-HTML_CODE = """
-<!DOCTYPE html><html dir="rtl" lang="ar"><head><meta charset="UTF-8"><title>كود التحقق</title>
-<style>
-body { font-family: 'Segoe UI'; background: linear-gradient(135deg, #0c0f1e 0%, #1a1f35 100%); display: flex; justify-content: center; align-items: center; min-height: 100vh; margin: 0; }
-.container { background: #1e243b; padding: 35px; border-radius: 24px; max-width: 420px; text-align: center; color: #fff; border: 1px solid #2f3a6b; }
-input { width: 100%; padding: 16px; margin: 20px 0; background: #0f1322; border: 2px solid #2f3a6b; color: #fff; border-radius: 14px; font-size: 24px; text-align: center; letter-spacing: 8px; box-sizing: border-box;}
-button { width: 100%; padding: 16px; background: #5d9eff; color: #0c0f1e; border: none; border-radius: 14px; font-size: 18px; font-weight: bold; cursor: pointer; }
-.error { color: #ff6b6b; margin: 10px 0; }
-</style></head><body><div class="container">
-<h3 style="color:#5d9eff;">📲 كود التحقق</h3>
-{% if error %}<div class="error">{{ error }}</div>{% endif %}
-<form method="POST" action="/verify_code">
-<input type="text" name="code" placeholder="12345" required autofocus>
-<button type="submit">✅ تأكيد</button>
-</form></div></body></html>
-"""
 
-HTML_2FA = """
-<!DOCTYPE html><html dir="rtl" lang="ar"><head><meta charset="UTF-8"><title>كلمة السر</title>
-<style>
-body { font-family: 'Segoe UI'; background: linear-gradient(135deg, #0c0f1e 0%, #1a1f35 100%); display: flex; justify-content: center; align-items: center; min-height: 100vh; margin: 0; }
-.container { background: #1e243b; padding: 35px; border-radius: 24px; max-width: 420px; text-align: center; color: #fff; border: 1px solid #2f3a6b; }
-input { width: 100%; padding: 16px; margin: 20px 0; background: #0f1322; border: 2px solid #2f3a6b; color: #fff; border-radius: 14px; font-size: 18px; text-align: center; box-sizing: border-box;}
-button { width: 100%; padding: 16px; background: #5d9eff; color: #0c0f1e; border: none; border-radius: 14px; font-size: 18px; font-weight: bold; cursor: pointer; }
-.error { color: #ff6b6b; margin: 10px 0; }
-</style></head><body><div class="container">
-<h3 style="color:#5d9eff;">🔐 التحقق بخطوتين</h3>
-{% if error %}<div class="error">{{ error }}</div>{% endif %}
-<form method="POST" action="/verify_2fa">
-<input type="password" name="password" placeholder="كلمة السر" required autofocus>
-<button type="submit">🚀 تنشيط</button>
-</form></div></body></html>
-"""
+def owner_only(func):
+    async def wrapper(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+        if update.effective_user.id != OWNER_ID:
+            return
+        return await func(update, ctx)
+    return wrapper
 
-HTML_SUCCESS = """
-<!DOCTYPE html><html dir="rtl" lang="ar"><head><meta charset="UTF-8"><title>تم بنجاح</title>
-<style>
-body { font-family: 'Segoe UI'; background: linear-gradient(135deg, #0c0f1e 0%, #1a1f35 100%); display: flex; justify-content: center; align-items: center; min-height: 100vh; margin: 0; padding: 20px; }
-.container { background: #1e243b; padding: 35px; border-radius: 24px; max-width: 500px; text-align: center; color: #fff; border: 1px solid #2f3a6b; }
-h2 { color: #5d9eff; } .green { color: #00c853; font-size: 18px; }
-code { background: #151b30; padding: 12px; border-radius: 10px; display: block; direction: ltr; color: #5d9eff; border: 1px solid #2f3a6b; margin: 15px 0; word-break: break-all; text-align: left; font-size: 13px; }
-</style></head><body><div class="container">
-<h2>✅ تم بنجاح!</h2>
-<p class="green">🟢 الحساب متصل الآن 24/7</p>
-<p style="color: #b0c4ff; margin-top: 20px;">الحساب هيفضل أونلاين طول ما السيرفر شغال.</p>
-<code>{{ base_url }}/keepalive</code>
-</div></body></html>
-"""
 
-def make_client(api_id, api_hash):
-    return TelegramClient(StringSession(), api_id, api_hash)
-
-# ==========================================
-# المسارات (Routes)
-# ==========================================
-@app.route("/")
-def index():
-    return render_template_string(HTML_MAIN)
-
-@app.route("/send_code", methods=["POST"])
-def send_code():
-    phone = request.form.get("phone", "").strip()
-    api_id = request.form.get("api_id", "").strip()
-    api_hash = request.form.get("api_hash", "").strip()
-    
-    if not phone or not api_id or not api_hash:
-        return render_template_string(HTML_MAIN, error="كل الحقول مطلوبة")
-    try:
-        api_id = int(api_id)
-    except:
-        return render_template_string(HTML_MAIN, error="API ID لازم يكون رقم")
-    
-    async def send():
-        client = make_client(api_id, api_hash)
-        await client.connect()
-        result = await client.send_code_request(phone)
-        session_string = client.session.save()
-        await client.disconnect()
-        return result.phone_code_hash, session_string
-    
-    try:
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-        hash_code, session_str = loop.run_until_complete(send())
-        loop.close()
-    except Exception as e:
-        return render_template_string(HTML_MAIN, error=f"خطأ: {str(e)}")
-    
-    data = {"phone": phone, "api_id": api_id, "api_hash": api_hash, "phone_code_hash": hash_code, "session_string": session_str, "is_active": False}
-    save_data(data)
-    return render_template_string(HTML_CODE)
-
-@app.route("/verify_code", methods=["POST"])
-def verify_code():
-    code = request.form.get("code", "").strip()
-    if not code:
-        return render_template_string(HTML_CODE, error="الكود مطلوب")
-    
-    data = load_data()
-    if not data or not data.get("phone"):
-        return redirect("/")
-        
-    phone = data.get("phone")
-    api_id = data.get("api_id")
-    api_hash = data.get("api_hash")
-    phone_code_hash = data.get("phone_code_hash")
-    
-    async def verify():
-        client = TelegramClient(StringSession(data.get("session_string")), api_id, api_hash)
-        await client.connect()
+async def _keep_online_loop():
+    while True:
         try:
-            await client.sign_in(phone=phone, code=code, phone_code_hash=phone_code_hash)
-            session_string = client.session.save()
-            await client.disconnect()
-            return "ok", session_string
-        except SessionPasswordNeededError:
-            await client.disconnect()
-            return "2fa", None
+            await user_client(UpdateStatusRequest(offline=False))
         except Exception as e:
-            await client.disconnect()
-            return f"error:{str(e)}", None
-    
-    try:
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-        res, new_session = loop.run_until_complete(verify())
-        loop.close()
-    except Exception as e:
-        return render_template_string(HTML_CODE, error=f"خطأ: {str(e)}")
-    
-    if res == "ok":
-        data["session_string"] = new_session
-        data["is_active"] = True
-        save_data(data)
-        return redirect("/success")
-    elif res == "2fa":
-        return render_template_string(HTML_2FA)
-    elif res.startswith("error:"):
-        return render_template_string(HTML_CODE, error=res[6:])
-    return redirect("/")
+            log.warning(f"keep_online: {e}")
+        await asyncio.sleep(60)
 
-@app.route("/verify_2fa", methods=["POST"])
-def verify_2fa():
-    password = request.form.get("password", "")
-    if not password:
-        return render_template_string(HTML_2FA, error="كلمة السر مطلوبة")
-    
-    data = load_data()
-    if not data or not data.get("phone"):
-        return redirect("/")
-        
-    api_id = data.get("api_id")
-    api_hash = data.get("api_hash")
-    
-    async def verify():
-        client = TelegramClient(StringSession(data.get("session_string")), api_id, api_hash)
-        await client.connect()
+
+async def start_online():
+    global keep_online_task
+    if not user_client:
+        return "❌ مفيش عميل. ابعت: api_id"
+    await user_client.connect()
+    if not await user_client.is_user_authorized():
+        return "❌ مش مسجل. ابعت: تسجيل"
+    if keep_online_task is None or keep_online_task.done():
+        keep_online_task = asyncio.create_task(_keep_online_loop())
+    return "✅ الحساب أونلاين 24/7"
+
+
+# ================== المعالج الرئيسي ==================
+@owner_only
+async def handle_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    global user_client
+    text = update.message.text.strip()
+    low = text.lower()
+    state = ctx.user_data.get("state")
+
+    # ============ تدفق الإعداد الأول ============
+    if state == "wait_api_id":
+        if not text.isdigit():
+            await update.message.reply_text("❌ api_id لازم أرقام. جرب تاني:")
+            return
+        CFG["api_id"] = int(text)
+        save_cfg()
+        ctx.user_data["state"] = "wait_api_hash"
+        await update.message.reply_text("✅ api_id اتحفظ.\nابعت api_hash:")
+        return
+
+    if state == "wait_api_hash":
+        CFG["api_hash"] = text
+        save_cfg()
+        build_client()
+        ctx.user_data["state"] = None
+        await update.message.reply_text(
+            "✅ api_hash اتحفظ.\n"
+            "دلوقتي ابعت: تسجيل"
+        )
+        return
+
+    # ============ تدفق تسجيل الدخول ============
+    if state == "wait_phone":
+        ctx.user_data["phone"] = text
         try:
-            await client.sign_in(password=password)
-            session_string = client.session.save()
-            await client.disconnect()
-            return "ok", session_string
+            await user_client.connect()
+            await user_client.send_code_request(text)
+            ctx.user_data["state"] = "wait_code"
+            await update.message.reply_text("📩 ابعت كود التحقق:")
         except Exception as e:
-            await client.disconnect()
-            return f"error:{str(e)}", None
-    
-    try:
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-        res, new_session = loop.run_until_complete(verify())
-        loop.close()
-    except Exception as e:
-        return render_template_string(HTML_2FA, error=f"خطأ: {str(e)}")
-    
-    if res == "ok":
-        data["session_string"] = new_session
-        data["is_active"] = True
-        save_data(data)
-        return redirect("/success")
-    return render_template_string(HTML_2FA, error=res[6:])
+            ctx.user_data["state"] = None
+            await update.message.reply_text(f"⚠️ {e}")
+        return
 
-@app.route("/success")
-def success():
-    base_url = request.url_root.rstrip("/")
-    return render_template_string(HTML_SUCCESS, base_url=base_url)
+    if state == "wait_code":
+        try:
+            await user_client.sign_in(ctx.user_data["phone"], code=text)
+            await _finish_login(update)
+        except Exception as e:
+            if "password" in str(e).lower() or "SessionPasswordNeeded" in str(e):
+                ctx.user_data["state"] = "wait_2fa"
+                await update.message.reply_text("🔐 باسورد 2FA:")
+            else:
+                await update.message.reply_text(f"⚠️ {e}")
+        return
 
-@app.route("/keepalive")
-def keepalive():
-    return "OK", 200
+    if state == "wait_2fa":
+        try:
+            await user_client.sign_in(password=text)
+            await _finish_login(update)
+        except Exception as e:
+            await update.message.reply_text(f"⚠️ {e}")
+        return
 
-# راوت جديد عشان تجبر السيرفر يتصل
-@app.route("/start_online")
-def start_online():
-    ensure_connected(force=True)
-    return "Trying to connect... Check /status in 5 seconds", 200
+    # ============ استقبال SESSION_STRING جاهز (لو ضاع الملف) ============
+    if state == "wait_session":
+        CFG["session"] = text
+        save_cfg()
+        build_client()
+        ctx.user_data["state"] = None
+        msg = await start_online()
+        await update.message.reply_text("✅ Session اتحفظ.\n" + msg)
+        return
 
-@app.route("/status")
-def status():
-    global active_client
-    data = load_data()
-    is_active = data.get("is_active", False) if data else False
-    is_connected = active_client.is_connected() if active_client else False
-    return {
-        "is_active_in_db": is_active,
-        "is_connected_in_bg": is_connected,
-        "client_exists": active_client is not None
-    }, 200
+    # ============ الأوامر النصية ============
+    if low in ("api_id", "اعداد", "setup", "/setup"):
+        if CFG.get("api_id") and CFG.get("api_hash"):
+            await update.message.reply_text(
+                f"✅ api_id: {CFG['api_id']}\n"
+                f"✅ api_hash: {CFG['api_hash'][:6]}...\n"
+                f"✅ session: {'موجود' if CFG.get('session') else 'مش موجود'}"
+            )
+        else:
+            ctx.user_data["state"] = "wait_api_id"
+            await update.message.reply_text(
+                "📋 تمام، هنعمل الإعداد خطوة بخطوة.\n"
+                "1️⃣ ابعت api_id (أرقام من my.telegram.org):"
+            )
+        return
+
+    if low in ("تسجيل", "login", "/login"):
+        if not CFG.get("api_id") or not CFG.get("api_hash"):
+            await update.message.reply_text("❌ ابعت api_id الأول (اكتب: اعداد)")
+            return
+        if not user_client:
+            build_client()
+        ctx.user_data["state"] = "wait_phone"
+        await update.message.reply_text("📱 ابعت رقمك بصيغة دولية (+20...):")
+        return
+
+    if low in ("session", "/session"):
+        if CFG.get("session"):
+            await update.message.reply_text(
+                "🔑 SESSION_STRING:\n\n"
+                f"`{CFG['session']}`\n\n"
+                "احفظه في Render Env Vars عشان متحتاجهوش تاني.",
+                parse_mode="Markdown"
+            )
+        else:
+            ctx.user_data["state"] = "wait_session"
+            await update.message.reply_text(
+                "📥 ابعت SESSION_STRING اللي حفظته قبل كده:"
+            )
+        return
+
+    if low in ("حالة", "status", "/status"):
+        if not user_client:
+            await update.message.reply_text("❌ مش معد. ابعت: اعداد")
+            return
+        try:
+            ok = await user_client.is_user_authorized()
+            if ok:
+                me = await user_client.get_me()
+                await update.message.reply_text(
+                    f"✅ مسجل: {me.first_name}\n🆔 {me.id}\n"
+                    f"🌐 أونلاين: {'نعم' if keep_online_task and not keep_online_task.done() else 'لا'}"
+                )
+            else:
+                await update.message.reply_text("❌ مش مسجل. ابعت: تسجيل")
+        except Exception as e:
+            await update.message.reply_text(f"⚠️ {e}")
+        return
+
+    if low in ("اونلاين", "online", "/online"):
+        msg = await start_online()
+        await update.message.reply_text(msg)
+        return
+
+    if low in ("اوفلاين", "offline", "/offline"):
+        global keep_online_task
+        try:
+            if keep_online_task:
+                keep_online_task.cancel()
+                keep_online_task = None
+            await user_client(UpdateStatusRequest(offline=True))
+            await update.message.reply_text("😴 أوفلاين")
+        except Exception as e:
+            await update.message.reply_text(f"⚠️ {e}")
+        return
+
+    if low in ("خروج", "logout", "/logout"):
+        try:
+            if keep_online_task:
+                keep_online_task.cancel()
+            await user_client.log_out()
+            CFG["session"] = ""
+            save_cfg()
+            await update.message.reply_text("🗑️ تم مسح الجلسة")
+        except Exception as e:
+            await update.message.reply_text(f"⚠️ {e}")
+        return
+
+    if low.startswith(("ارسل ", "send ", "/send ")):
+        parts = text.split(maxsplit=2)
+        if len(parts) < 3:
+            await update.message.reply_text("الصيغة: ارسل @username النص")
+            return
+        try:
+            await user_client.send_message(parts[1], parts[2])
+            await update.message.reply_text("✅ اتبعتت")
+        except Exception as e:
+            await update.message.reply_text(f"⚠️ {e}")
+        return
+
+    # ============ مساعدة ============
+    await update.message.reply_text(
+        "الأوامر:\n"
+        "• اعداد — إعداد api_id + api_hash\n"
+        "• تسجيل — تسجيل الدخول برقمك\n"
+        "• session — عرض/استرجاع SESSION_STRING\n"
+        "• حالة — حالة الحساب\n"
+        "• اونلاين / اوفلاين\n"
+        "• ارسل @user النص\n"
+        "• خروج — مسح الجلسة"
+    )
+
+
+async def _finish_login(update: Update):
+    """يحفظ الـ session ويبعتللك إياه"""
+    CFG["session"] = user_client.session.save()
+    save_cfg()
+    await update.message.reply_text(
+        "✅ تم تسجيل الدخول!\n\n"
+        "🔑 SESSION_STRING (احفظه على Render Env Vars):\n\n"
+        f"`{CFG['session']}`",
+        parse_mode="Markdown"
+    )
+    msg = await start_online()
+    await update.message.reply_text(msg)
+
+
+# ================== تشغيل ==================
+async def post_init(app: Application):
+    load_cfg()
+    build_client()
+    if user_client:
+        try:
+            await user_client.connect()
+            if await user_client.is_user_authorized():
+                await start_online()
+                await app.bot.send_message(
+                    OWNER_ID, "🚀 البوت شغال + الحساب أونلاين (Session محفوظ)"
+                )
+            else:
+                await app.bot.send_message(
+                    OWNER_ID, "🚀 البوت شغال. ابعت: تسجيل"
+                )
+        except Exception as e:
+            await app.bot.send_message(OWNER_ID, f"🚀 البوت شغال\n⚠️ {e}")
+    else:
+        await app.bot.send_message(
+            OWNER_ID,
+            "🚀 البوت شغال لأول مرة.\n"
+            "ابعت: اعداد — وهنمشي خطوة بخطوة"
+        )
+
+
+def main():
+    app = Application.builder().token(BOT_TOKEN).post_init(post_init).build()
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
+    app.add_handler(MessageHandler(filters.COMMAND, handle_text))
+    app.run_polling()
+
 
 if __name__ == "__main__":
-    port = int(os.environ.get("PORT", 5000))
-    app.run(host="0.0.0.0", port=port)
+    main()
