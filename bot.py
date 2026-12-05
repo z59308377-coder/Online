@@ -24,7 +24,7 @@ async def telegram_main():
     while True:
         await client(UpdateStatusRequest(offline=False))
         print("انا Online")
-        await asyncio.sleep(180)
+        await asyncio.sleep(30)
 
 def run_telegram():
     asyncio.run(telegram_main())
