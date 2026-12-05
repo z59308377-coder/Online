@@ -73,8 +73,8 @@ async def telegram_main():
             return
 
         try:
-            await event.message.react('🤌')
-            print("عملت ريأكشن 🤌")
+            await event.message.react('⚡')
+            print("عملت ريأكشن ⚡")
         except Exception as e:
             print(f"مشكلة في الريأكشن: {e}")
 
@@ -145,10 +145,11 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"👤 الاسم: {m['name']}\n"
             f"🔗 اليوزر: {m['username']}\n"
             f"🆔 الايدي: {m['user_id']}\n\n"
-            f"📂 <a href=\"tg://user?id={m['user_id']}\">افتح ملفه</a>"
+            f"📂 الرابط:\n"
+            f"tg://user?id={m['user_id']}"
         )
         keyboard = [[InlineKeyboardButton("🔙 للرسايل", callback_data="show_messages")]]
-        await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
+        await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard))
 
     elif query.data == "back":
         keyboard = [[InlineKeyboardButton("📩 الرسايل", callback_data="show_messages")]]
