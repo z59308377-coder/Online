@@ -129,17 +129,11 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             nav.append(InlineKeyboardButton("اللي بعدها ▶️", callback_data=f"user_{uid}_{idx+1}"))
         if nav:
             keyboard.append(nav)
-        # زرار الملف الشخصي بالطريقة الصح - زرار عادي مش زرار لينك
-        keyboard.append([InlineKeyboardButton("👤 افتح ملفه", callback_data=f"open_{uid}")])
+        # زرار الملف بالايدي بس - بيفتح على طول لما تدوس عليه
+        # لوحده في سطر لوحده عشان ميبوظش باقي الزرار
+        keyboard.append([InlineKeyboardButton("👤 افتح ملفه", url=f"tg://user?id={uid}")])
         keyboard.append([InlineKeyboardButton("🔙 لكل الأشخاص", callback_data="show_messages")])
         await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard))
-    elif query.data.startswith("open_"):
-        uid = int(query.data.split("_")[1])
-        u = users_db.get(uid)
-        name = u["name"] if u else "الشخص"
-        # بيبعت رسالة جديدة فيها اللينك، تدوس عليه يدخلك على ملفه
-        await query.message.reply_text(f"👤 ملف {name}:\ntg://user?id={uid}")
-        await query.answer("بعتلك لينك ملفه 👆")
     elif query.data == "back":
         keyboard = [[InlineKeyboardButton("📩 الرسايل", callback_data="show_messages")]]
         await query.edit_message_text("اهلا انا البوت سكرتير 🤖\nشوف الرسايل اللي جاتلك", reply_markup=InlineKeyboardMarkup(keyboard))
