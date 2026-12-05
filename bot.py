@@ -1,21 +1,27 @@
 import os
 import asyncio
 import threading
+from datetime import datetime
 from telethon import TelegramClient, events
 from telethon.sessions import StringSession
 from telethon.tl.functions.account import UpdateStatusRequest
 from flask import Flask
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.ext import ApplicationBuilder, CommandHandler, MessageHandler, CallbackQueryHandler, ContextTypes, filters
 
 API_ID = int(os.environ.get("API_ID"))
 API_HASH = os.environ.get("API_HASH")
 SESSION = os.environ.get("SESSION")
+SECRETARY_TOKEN = os.environ.get("SECRETARY_BOT_TOKEN")
+OWNER_ID = int(os.environ.get("OWNER_ID", "0"))
 
 app = Flask(__name__)
-
 @app.route('/')
 def home():
     return "انا Online"
 
+# هنا بنحفظ الرسايل، حتى لو اتمسحت هتفضل هنا
+messages_db = []
 last_reply = {}
 
 async def telegram_main():
@@ -31,7 +37,6 @@ async def telegram_main():
             except:
                 pass
             await asyncio.sleep(30)
-
     asyncio.create_task(keep_online())
 
     @client.on(events.NewMessage(incoming=True))
@@ -41,33 +46,126 @@ async def telegram_main():
         if not event.is_private:
             return
 
+        sender = await event.get_sender()
+        if sender is None or sender.bot:
+            return
+
+        # 1. احفظ الرسالة فورا في السكرتير، قبل أي حاجة
+        # حتى لو مسحها بعد ثانية، هتفضل محفوظة هنا
+        now = datetime.now()
+        time_str = now.strftime("%Y-%m-%d %H:%M:%S")  # بالتاريخ والثانية
+        messages_db.append({
+            "name": sender.first_name or "بدون اسم",
+            "username": f"@{sender.username}" if sender.username else "مفيش يوزر",
+            "user_id": sender.id,
+            "text": event.raw_text or "(رسالة مش نص - صورة / فويس / ملف)",
+            "time": time_str,
+        })
+        # خلي آخر 50 رسالة بس عشان الذاكرة
+        if len(messages_db) > 50:
+            messages_db.pop(0)
+
+        # 2. الرد التلقائي
         try:
             chat = await event.get_input_chat()
         except:
             return
 
         sender_id = event.sender_id
-        now = asyncio.get_event_loop().time()
-
-        if sender_id in last_reply and now - last_reply[sender_id] < 300:
+        loop_time = asyncio.get_event_loop().time()
+        if sender_id in last_reply and loop_time - last_reply[sender_id] < 300:
             async with client.action(chat, 'typing'):
                 await asyncio.sleep(4)
             return
 
-        last_reply[sender_id] = now
-
+        last_reply[sender_id] = loop_time
         async with client.action(chat, 'typing'):
             await asyncio.sleep(4)
 
-        await event.reply("سيب رسالتك و لما اشوفها هرد عليك 🤍💯")
+        # الرسالة الجديدة بخط عريض
+        await event.reply("<b>أنا مشغول شوية دلوقتي،\n\nبس رسالتك في مكانها وهرد عليك. 🪐🤖</b>", parse_mode='html')
 
-    print("بوت الرد التلقائي شغال")
+    # لو حد مسح رسالة، احنا مش هنمسحها من عندنا، هتفضل محفوظة
+    @client.on(events.MessageDeleted)
+    async def deleted_handler(event):
+        pass
+
     await client.run_until_disconnected()
 
 def run_telegram():
     asyncio.run(telegram_main())
 
+# ---------- بوت السكرتير ----------
+async def start_secretary(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id != OWNER_ID:
+        return
+    keyboard = [[InlineKeyboardButton("📩 الرسايل", callback_data="show_messages")]]
+    await update.message.reply_text(
+        "اهلا انا البوت سكرتير 🤖\nشوف الرسايل اللي جاتلك",
+        reply_markup=InlineKeyboardMarkup(keyboard)
+    )
+
+async def handle_badaa(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id != OWNER_ID:
+        return
+    if update.message.text.strip() in ["بدء", "بدا", "/start"]:
+        await start_secretary(update, context)
+
+async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    if query.from_user.id != OWNER_ID:
+        return
+
+    if query.data == "show_messages":
+        if not messages_db:
+            await query.edit_message_text("لسه مفيش رسايل وصلت.")
+            return
+        # كل رسالة ليها زرارين: الاسم + معلوماته
+        keyboard = []
+        for idx, m in enumerate(reversed(messages_db)):
+            real_idx = len(messages_db) - 1 - idx
+            keyboard.append([
+                InlineKeyboardButton(f"👤 {m['name']}", callback_data=f"msg_{real_idx}"),
+                InlineKeyboardButton("ℹ️ معلوماته", callback_data=f"info_{real_idx}")
+            ])
+        keyboard.append([InlineKeyboardButton("🔙 رجوع", callback_data="back")])
+        await query.edit_message_text("اختار رسالة:", reply_markup=InlineKeyboardMarkup(keyboard))
+
+    elif query.data.startswith("msg_"):
+        idx = int(query.data.split("_")[1])
+        m = messages_db[idx]
+        text = f"👤 من: {m['name']}\n🕐 الوقت: {m['time']}\n\n💬 الرسالة:\n{m['text']}"
+        keyboard = [[InlineKeyboardButton("🔙 للرسايل", callback_data="show_messages")]]
+        await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard))
+
+    elif query.data.startswith("info_"):
+        idx = int(query.data.split("_")[1])
+        m = messages_db[idx]
+        text = f"👤 الاسم: {m['name']}\n🔗 اليوزر: {m['username']}\n🆔 الايدي: {m['user_id']}"
+        keyboard = [[InlineKeyboardButton("🔙 للرسايل", callback_data="show_messages")]]
+        await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard))
+
+    elif query.data == "back":
+        keyboard = [[InlineKeyboardButton("📩 الرسايل", callback_data="show_messages")]]
+        await query.edit_message_text("اهلا انا البوت سكرتير 🤖\nشوف الرسايل اللي جاتلك", reply_markup=InlineKeyboardMarkup(keyboard))
+
+async def run_secretary():
+    app_bot = ApplicationBuilder().token(SECRETARY_TOKEN).build()
+    app_bot.add_handler(CommandHandler("start", start_secretary))
+    app_bot.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_badaa))
+    app_bot.add_handler(CallbackQueryHandler(button_handler))
+    await app_bot.initialize()
+    await app_bot.start()
+    await app_bot.updater.start_polling()
+    while True:
+        await asyncio.sleep(3600)
+
+def run_secretary_thread():
+    asyncio.run(run_secretary())
+
 if __name__ == "__main__":
     threading.Thread(target=run_telegram, daemon=True).start()
+    threading.Thread(target=run_secretary_thread, daemon=True).start()
     port = int(os.environ.get("PORT", 10000))
     app.run(host="0.0.0.0", port=port)
