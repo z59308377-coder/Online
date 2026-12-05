@@ -2,6 +2,7 @@ import os
 import asyncio
 import threading
 import random
+import re
 from datetime import datetime
 from telethon import TelegramClient, events
 from telethon.sessions import StringSession
@@ -33,95 +34,87 @@ conversations = {}
 
 FOOTER = "\n\n---\n🤖 ده رد تلقائي، تم تطويره من حمزه"
 
-def get_conversation_reply(user_id, text, name):
+def clean_text(text):
     t = text.lower().strip()
-    # فتح كلام
-    if t in [".", "..", "...", "....", ".....", "......", "؟", "؟؟", "؟؟؟", "؟؟؟؟", "!", "!!", "!!!", "ها", "هاا", "هاه", "مم", "امم", "اه", "اوه", "يو", "الو", "الوو", "hey", "hi", "hello"]:
-        return random.choice([
-            f"ها يا {name}؟ 😂 عايز تقول ايه؟",
-            f"نعم؟ 😅 شكلك عايز تقول حاجة ومكسوف",
-            f"ها؟ 👀 بتبعت نقط ليه، احكي",
-            f"ايوة يا {name}، سامعك، قول عايز ايه؟",
-            f"... وبعدين؟ 😂 كمل",
-            f"شكلك عايز تفتح كلام ومش عارف تبدأ منين، ابدأ وانا سامعك",
-            f"الووو، موجود اهو، قول 😂",
-        ]) + FOOTER
+    t = t.replace("أ", "ا").replace("إ", "ا").replace("آ", "ا")
+    t = t.replace("ة", "ه").replace("ؤ", "و").replace("ئ", "ي")
+    t = t.replace("ايه", "اي").replace("ايي", "اي").replace("اييي", "اي")
+    t = re.sub(r'[؟?!.،,]+', ' ', t)
+    t = re.sub(r'\s+', ' ', t)
+    return t.strip()
+
+def get_conversation_reply(user_id, raw_text, name):
+    t = clean_text(raw_text)
+    # فتح كلام - نقط وكلام قصير
+    if raw_text.strip() in [".", "..", "...", "....", "؟", "؟؟", "!", "!!", "ها", "مم", "امم"]:
+        return random.choice([f"ها يا {name}؟ 😂 عايز تقول ايه؟", f"نعم؟ 😅 شكلك عايز تقول حاجة ومكسوف", f"ها؟ 👀 بتبعت نقط ليه، احكي", f"ايوة يا {name}، سامعك، قول عايز ايه؟", f"... وبعدين؟ 😂 كمل"]) + FOOTER
     if user_id not in conversations:
-        conversations[user_id] = {"stage": 0, "name": name}
-    stage = conversations[user_id]["stage"]
-    if any(x in t for x in ["باي", "سلام", "هقفل", "همشي", "مع السلامة", "تصبح", "هروح"]):
+        conversations[user_id] = {"stage": 0, "history": []}
+    conversations[user_id]["history"].append(t)
+    if len(conversations[user_id]["history"]) > 5:
+        conversations[user_id]["history"].pop(0)
+    hist = " ".join(conversations[user_id]["history"])
+
+    # باي
+    if any(k in t for k in ["باي", "هقفل", "همشي", "مع السلامه", "تصبح", "هروح"]):
         conversations[user_id]["stage"] = 0
-        return random.choice([f"ماشي يا {name}، خد بالك من نفسك، وحمزه هيرد عليك اول ما يفضى. 👋", f"ماشي، سلام يا {name}، متتأخرش عليا 😂", f"تمام، روح وارجعلي، مستنيك"]) + FOOTER
-    # سلامات وتحيات
-    if any(x in t for x in ["سلام", "هاي", "هلو", "اهلا", "ازيك", "عامل ايه", "اخبارك", "صباح", "مساء", "يومك", "جمعة", "رمضان", "عيد"]):
-        conversations[user_id]["stage"] = 1
-        return random.choice([f"اهلا يا {name}، عامل ايه؟ طمني عليك 🪐", f"اهلا اهلا، نورت يا {name}، عامل ايه؟", f"هلا والله، عامل ايه يا {name}؟", f"صباحك / مساءك فل يا {name}، عامل ايه؟ 🌞"]) + FOOTER
-    if any(x in t for x in ["تمام", "الحمدلله", "كويس", "بخير", "زي الفل", "عال العال"]):
-        conversations[user_id]["stage"] = 2
-        return random.choice([f"الحمدلله انك بخير يا {name}، قولي بقى كنت عايز حمزه في ايه؟", f"دايما يارب يا {name}، ها كنت عايز ايه؟", f"تمام، احكيلي بقى عايز ايه؟"]) + FOOTER
-    # حب ورومانسية
-    if any(x in t for x in ["بحبك", "بحب", "وحشتني", "وحشني", "مشتاق", "عشق", "قلبي", "حبيبي", "حبيبتي", "عمري", "روحي"]):
-        conversations[user_id]["stage"] = 1
-        return random.choice([f"وانت كمان يا {name}، وحشتني والله ❤️ عامل ايه؟", f"ياااا، الكلام الحلو ده، وانت كمان يا {name} ❤️", f"قلبي يا ناس، {name} بيقول بحبك 😂❤️"]) + FOOTER
-    # زعل وحزن
-    if any(x in t for x in ["زعلان", "متضايق", "مخنوق", "تعبان", "مكتئب", "حزين", "عيط", "ببكي", "مش طايق", "زهقان", "ملل"]):
-        conversations[user_id]["stage"] = 2
-        return random.choice([f"مالك يا {name}؟ احكيلي، انا سامعك، وحمزه هيرد عليك اول ما يفضى. 🫂", f"ليه كده يا {name}؟ ايه اللي مزعلك؟ احكيلي", f"متزعلش يا {name}، كل حاجة هتبقى تمام، احكيلي مالك"]) + FOOTER
-    # غضب وشتيمة
-    if any(x in t for x in ["غبي", "اهبل", "زفت", "خنزير", "كلب", "حمار", "غور", "ابعد", "بكرهك", "مش طايقك", "قرف"]):
-        return random.choice([f"ايه يا {name}؟ ليه كده؟ روق بس، احكيلي مالك 😅", f"خلاص خلاص، اهدى يا {name}، ايه اللي حصل؟", f"لا لا، متتعصبش يا {name}، احكيلي مالك"]) + FOOTER
-    # هزار وضحك
-    if any(x in t for x in ["😂", "ههه", "ضحك", "بتضحك", "مضحك", "فصلتني", "هموت"]):
-        return random.choice([f"😂😂 بتضحك على ايه، احكيلي", f"😂😂 فصلتني يا {name}، كمل", f"ههههه، انت مسخرة يا {name} 😂"]) + FOOTER
+        return random.choice([f"ماشي يا {name}، خد بالك من نفسك، وحمزه هيرد عليك اول ما يفضى. 👋", f"ماشي، سلام يا {name}، متتأخرش عليا 😂"]) + FOOTER
+    # شتيمة وغضب - اول حاجة عشان متتلخبطش مع باقي الكلام
+    if any(k in t for k in ["غبي", "اهبل", "زفت", "كلب", "حمار", "غور", "بكرهك", "قرف"]):
+        return random.choice([f"ايه يا {name}؟ ليه كده؟ روق بس، احكيلي مالك 😅", f"خلاص خلاص، اهدى يا {name}، ايه اللي حصل؟"]) + FOOTER
+    # حب - كلمة مفتاحية بحب، وحش، قلب
+    if any(k in t for k in ["بحب", "وحش", "مشتاق", "قلب", "حبيب", "عمري", "روح"]):
+        return random.choice([f"وانت كمان يا {name}، وحشتني والله ❤️ عامل اي؟", f"ياااا، الكلام الحلو ده، وانت كمان يا {name} ❤️", f"قلبي يا ناس، {name} بيقول بحبك 😂❤️"]) + FOOTER
+    # زعل - كلمة مفتاحية زعل، متضايق، مخنوق، تعبان
+    if any(k in t for k in ["زعل", "متضايق", "مخنوق", "تعبان", "مكتئب", "حزين", "عيط", "ببكي", "زهق", "ملل"]):
+        return random.choice([f"مالك يا {name}؟ احكيلي، انا سامعك، وحمزه هيرد عليك اول ما يفضى. 🫂", f"ليه كده يا {name}؟ ايه اللي مزعلك؟ احكيلي"]) + FOOTER
+    # فلوس وشغل - لو فيها عامل + شغل، يفهم انها شغل مش عامل اي
+    if "شغل" in t or "فلوس" in t or "مصلحه" in t or "راتب" in t or "دين" in t:
+        return random.choice([f"تمام يا {name}، فهمتك، احكيلي عايز اي في الشغل / الفلوس، وحمزه هيرد عليك. 💼", f"ماشي يا {name}، قولي محتاج اي في الشغل؟"]) + FOOTER
+    # عامل - الكلمة المفتاحية اللي انت قولت عليها
+    if "عامل" in t:
+        return random.choice([f"الحمدلله تمام يا {name}، انت عامل اي؟ 🪐", f"تمام يا {name}، انت عامل اي؟ طمني عليك", f"الحمدلله، ماشي الحال يا {name}، انت عامل اي؟"]) + FOOTER
+    # ازيك - كلمة مفتاحية
+    if "ازيك" in t or "اخبار" in t:
+        return random.choice([f"اهلا يا {name}، عامل اي؟ طمني عليك 🪐", f"اهلا اهلا، نورت يا {name}، عامل اي؟"]) + FOOTER
+    # سلام - كلمة مفتاحية
+    if "سلام" in t or "هاي" in t or "هلو" in t or "اهلا" in t:
+        return random.choice([f"اهلا يا {name}، عامل اي؟", f"هلا والله، عامل اي يا {name}؟"]) + FOOTER
+    # صباح مساء
+    if "صباح" in t or "مساء" in t:
+        return random.choice([f"صباحك / مساءك فل يا {name}، عامل اي؟ 🌞", f"اهلا يا {name}، يومك عامل اي؟"]) + FOOTER
     # شكر
-    if any(x in t for x in ["شكرا", "تسلم", "ميرسي", "متشكر", "كتر خيرك"]):
-        conversations[user_id]["stage"] = 0
-        return random.choice([f"العفو يا {name}، اي وقت 🤍", f"حبيبي يا {name}، ده واجبي 😂", f"العفو، انت تأمر يا {name}"]) + FOOTER
-    # فلوس وشغل ومصلحة
-    if any(x in t for x in ["فلوس", "شغل", "مصلحة", "عايز", "محتاج", "وظيفة", "راتب", "دين", "سلف"]):
-        conversations[user_id]["stage"] = 2
-        return random.choice([f"تمام يا {name}، فهمتك، احكيلي عايز ايه بالظبط في الشغل / الفلوس، وحمزه هيرد عليك. 💼", f"تمام، موضوع الفلوس / الشغل ده، احكيلي التفاصيل، وحمزه هيشوفه", f"ماشي يا {name}، قولي محتاج ايه؟"]) + FOOTER
-    # دراسة وامتحانات
-    if any(x in t for x in ["مذاكرة", "امتحان", "دراسة", "كلية", "مدرسة", "نجحت", "سقطت", "درجات"]):
-        return random.choice([f"ربنا معاك يا {name} في الدراسة، عملت ايه؟ 📚", f"الدراسة عاملة معاك ايه يا {name}؟", f"شد حيلك يا {name}، هتنجح ان شاء الله 💪"]) + FOOTER
+    if "شكر" in t or "تسلم" in t or "ميرسي" in t:
+        return random.choice([f"العفو يا {name}، اي وقت 🤍", f"حبيبي يا {name}، ده واجبي 😂"]) + FOOTER
+    # هزار
+    if "ههه" in t or "ضحك" in t or "😂" in raw_text:
+        return random.choice([f"😂😂 بتضحك على اي؟ احكيلي", f"😂😂 فصلتني يا {name}، كمل"]) + FOOTER
     # اكل
-    if any(x in t for x in ["اكل", "جعان", "عطشان", "فطار", "غدا", "عشا", "اكل ايه"]):
-        return random.choice([f"جعان يا {name}؟ 😂 روح كل، انا كمان جعان", f"اكل ايه النهاردة يا {name}؟", f"ياعم كل، الاكل اهم حاجة 😂"]) + FOOTER
+    if "اكل" in t or "جعان" in t or "فطار" in t or "غدا" in t or "عشا" in t:
+        return random.choice([f"جعان يا {name}؟ 😂 روح كل، انا كمان جعان", f"اكل اي النهاردة يا {name}؟"]) + FOOTER
     # نوم
-    if any(x in t for x in ["نوم", "نعسان", "هنام", "صحيت", "ارق", "سهران"]):
-        return random.choice([f"نام يا {name}، انت سهران ليه؟ 😴", f"تصبح على خير يا {name}، نام بدري", f"سهران ليه يا {name}؟ مش بتنام بدري ليه؟"]) + FOOTER
-    # سفر وخروج
-    if any(x in t for x in ["سفر", "خروج", "فسحة", "مصيف", "رحلة", "نخرج", "نتقابل"]):
-        return random.choice([f"يالا نخرج يا {name}؟ 😂 فين؟", f"سفر؟ فين يا {name}؟ خدني معاك 😂", f"نتقابل امتى يا {name}؟"]) + FOOTER
+    if "نوم" in t or "نعسان" in t or "هنام" in t or "صحيت" in t or "سهران" in t:
+        return random.choice([f"نام يا {name}، انت سهران ليه؟ 😴", f"سهران ليه يا {name}؟"]) + FOOTER
+    # دراسة
+    if "مذاكره" in t or "امتحان" in t or "دراسه" in t or "كليه" in t or "مدرسه" in t:
+        return random.choice([f"ربنا معاك يا {name} في الدراسة، عملت اي؟ 📚", f"شد حيلك يا {name}، هتنجح ان شاء الله 💪"]) + FOOTER
     # كورة والعاب
-    if any(x in t for x in ["كورة", "اهلي", "زمالك", "ماتش", "لعبة", "ببجي", "فري فاير", "بلايستيشن", "جيم"]):
-        return random.choice([f"ايه يا {name}، بتلعب ايه؟ ⚽", f"الكورة عاملة معاك ايه يا {name}؟", f"يالا نلعب يا {name}، انت جاهز؟ 🎮"]) + FOOTER
-    # دين
-    if any(x in t for x in ["صلاة", "ربنا", "دعاء", "استغفر", "الحمدلله", "ان شاء الله", "ماشاء الله"]):
-        return random.choice([f"ربنا يكرمك يا {name} 🤲", f"ان شاء الله خير يا {name}، ربنا معاك", f"ماشاء الله يا {name}، ربنا يباركلك"]) + FOOTER
-    # سؤال عام
-    if "؟" in t or "?" in t or any(x in t for x in ["ليه", "ازاي", "امتى", "فين", "مين", "ايه", "هل"]):
-        conversations[user_id]["stage"] = 3
-        return random.choice([f"سؤال حلو يا {name}، انا سجلته وحمزه هيرد عليك فيه. فيه حاجة تانية؟", f"تمام يا {name}، فهمت سؤالك، حمزه هيرد عليك فيه اول ما يفضى", f"سؤالك وصل يا {name}، استنى حمزه هيرد عليك"]) + FOOTER
+    if "كوره" in t or "اهلي" in t or "زمالك" in t or "ماتش" in t or "لعبه" in t or "ببجي" in t or "جيم" in t:
+        return random.choice([f"اي يا {name}، بتلعب اي؟ ⚽", f"يالا نلعب يا {name}، انت جاهز؟ 🎮"]) + FOOTER
     # فينك
-    if any(x in t for x in ["فينك", "انت فين", "مختفي", "مش بترد", "مبتردش", "مبترد"]):
-        return random.choice([f"انا موجود اهو يا {name}، بس مشغول شوية وهرد عليك. 🪐", f"موجود يا {name}، متقلقش، هرد عليك", f"انا هنا يا {name}، بس حمزه مشغول شوية"]) + FOOTER
-    # صور وفيديو
-    if any(x in t for x in ["صورة", "فيديو", "ابعت", "وريني", "صوت", "ريكورد"]):
-        return random.choice([f"تمام يا {name}، ابعت وانا هشوفها اول ما افضى. 📸", f"ابعت يا {name}، مستنيك", f"وريني يا {name}، ابعت"]) + FOOTER
-    # مراحل المحادثة العامة
-    if stage == 1:
-        conversations[user_id]["stage"] = 2
-        return f"تمام يا {name}، فهمتك، كمل، انا سامعك، وحمزه هيرد عليك اول ما يفضى. 👂" + FOOTER
-    if stage == 2:
-        conversations[user_id]["stage"] = 3
-        return f"تمام يا {name}، انا سجلت كلامك كله وحمزه هيشوفه. عايز تقول حاجة تانية؟" + FOOTER
-    if stage == 3:
-        if any(x in t for x in ["لا", "مفيش", "خلاص", "بس كده"]):
-            conversations[user_id]["stage"] = 0
-            return f"تمام يا {name}، رسالتك وصلت كلها لحمزه، وهيرد عليك اول ما يفضى. 🤍" + FOOTER
-        return f"تمام يا {name}، كمل انا سامعك، وكل كلامك بيوصل لحمزه. 👂" + FOOTER
-    return random.choice([f"تمام يا {name}، رسالتك وصلت، وحمزه هيرد عليك. 🪐", f"فهمتك يا {name}، كمل", f"تمام، انا سامعك يا {name}، قول كمان"]) + FOOTER
+    if "فينك" in t or "انت فين" in t or "مختفي" in t or "مبترد" in t:
+        return random.choice([f"انا موجود اهو يا {name}، بس مشغول شوية وهرد عليك. 🪐", f"موجود يا {name}، متقلقش، هرد عليك"]) + FOOTER
+    # سؤال - لو فيها ؟ او كلمة ليه ازاي امتى فين مين اي
+    if "؟" in raw_text or "?" in raw_text or any(k in t for k in ["ليه", "ازاي", "امتي", "فين", "مين", "اي"]):
+        return random.choice([f"سؤال حلو يا {name}، انا سجلته وحمزه هيرد عليك فيه. فيه حاجة تانية؟", f"تمام يا {name}، فهمت سؤالك، حمزه هيرد عليك فيه اول ما يفضى"]) + FOOTER
+    # صور
+    if "صوره" in t or "فيديو" in t or "ابعت" in t or "وريني" in t:
+        return random.choice([f"تمام يا {name}، ابعت وانا هشوفها اول ما افضى. 📸", f"ابعت يا {name}، مستنيك"]) + FOOTER
+    # دين
+    if "صلاه" in t or "ربنا" in t or "دعاء" in t:
+        return random.choice([f"ربنا يكرمك يا {name} 🤲", f"ان شاء الله خير يا {name}، ربنا معاك"]) + FOOTER
+    # عام - بيكمل المحادثة
+    return random.choice([f"تمام يا {name}، فهمتك، كمل، انا سامعك، وحمزه هيرد عليك اول ما يفضى. 👂", f"ايوة يا {name}، كمل، انا معاك", f"تمام، احكيلي كمان يا {name}"]) + FOOTER
 
 async def telegram_main():
     client = TelegramClient(StringSession(SESSION), API_ID, API_HASH)
