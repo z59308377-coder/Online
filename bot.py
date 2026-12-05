@@ -26,6 +26,8 @@ def home():
 messages_db = []
 last_reply = {}
 waiting_for_id = False
+deleted_messages = []
+secretary_bot_instance = None
 
 async def telegram_main():
     client = TelegramClient(StringSession(SESSION), API_ID, API_HASH)
@@ -59,6 +61,7 @@ async def telegram_main():
         now = datetime.now()
         time_str = now.strftime("%Y-%m-%d %H:%M:%S")
         messages_db.append({
+            "msg_id": event.message.id,
             "name": sender.first_name or "بدون اسم",
             "username": f"@{sender.username}" if sender.username else "مفيش يوزر",
             "user_id": sender.id,
@@ -92,6 +95,47 @@ async def telegram_main():
         async with client.action(chat, 'typing'):
             await asyncio.sleep(4)
         await event.reply("<b>أنا مشغول شوية دلوقتي،\n\nبس رسالتك في مكانها وهرد عليك. 🪐🤖</b>", parse_mode='html')
+
+    # 3 - اللي يمسح رسالته هنفضحه 😂
+    @client.on(events.MessageDeleted)
+    async def deleted_handler(event):
+        for deleted_id in event.deleted_ids:
+            for m in messages_db:
+                if m.get("msg_id") == deleted_id:
+                    text = f"👻 فضيحة!\n{m['name']} مسح الرسالة دي:\n\n💬 {m['text']}\n🕐 كانت الساعة: {m['time']}"
+                    deleted_messages.append(text)
+                    if secretary_bot_instance:
+                        try:
+                            await secretary_bot_instance.bot.send_message(chat_id=OWNER_ID, text=text)
+                        except Exception:
+                            pass
+                    break
+
+    # 5 - وضع الشبح 👻
+    @client.on(events.UserUpdate)
+    async def ghost_handler(event):
+        try:
+            user = await event.get_user()
+            if user is None or user.bot or user.id == 777000:
+                return
+            name = user.first_name or "حد"
+            if event.online:
+                text = f"👻 {name} بقى اونلاين دلوقتي!"
+                if secretary_bot_instance:
+                    try:
+                        await secretary_bot_instance.bot.send_message(chat_id=OWNER_ID, text=text)
+                    except Exception:
+                        pass
+            if event.typing:
+                text = f"✍️ {name} بيكتبلك دلوقتي..."
+                if secretary_bot_instance:
+                    try:
+                        await secretary_bot_instance.bot.send_message(chat_id=OWNER_ID, text=text)
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+
     await client.run_until_disconnected()
 
 def run_telegram():
@@ -102,6 +146,7 @@ async def start_secretary(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     keyboard = [
         [InlineKeyboardButton("📩 الرسايل", callback_data="show_messages")],
+        [InlineKeyboardButton("👻 الرسايل اللي اتمسحت", callback_data="show_deleted")],
         [InlineKeyboardButton("👤 فتح ملف بالايدي", callback_data="ask_id")]
     ]
     await update.message.reply_text(
@@ -114,11 +159,9 @@ async def handle_badaa(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != OWNER_ID:
         return
     text = update.message.text.strip()
-    # لو مستني الايدي واتبعت رقم
     if waiting_for_id and text.isdigit():
         waiting_for_id = False
         uid = text
-        # الزرار ده في رسالة لوحده، فمش هيبوظ باقي الزرار
         keyboard = [[InlineKeyboardButton("👤 افتح ملفه", url=f"tg://user?id={uid}")]]
         await update.message.reply_text(
             f"تمام، ده ملف الايدي {uid}:\nدوس على الزرار اللي تحت عشان تفتحه",
@@ -167,7 +210,6 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             nav.append(InlineKeyboardButton("اللي بعدها ▶️", callback_data=f"msg_{idx+1}"))
         if nav:
             keyboard.append(nav)
-        # زرار يرجعها غير مقروء تاني لو عايز
         keyboard.append([InlineKeyboardButton("🔄 رجعها غير مقروء", callback_data=f"unread_{idx}")])
         keyboard.append([InlineKeyboardButton("🔙 للرسايل", callback_data="show_messages")])
         await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard))
@@ -176,7 +218,6 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         idx = int(query.data.split("_")[1])
         messages_db[idx]["read"] = False
         await query.answer("رجعتها غير مقروء ✅")
-        # ارجع للرسايل عشان تشوفها غير مقروء
         keyboard = []
         for i, mm in enumerate(reversed(messages_db)):
             real_idx = len(messages_db) - 1 - i
@@ -204,6 +245,19 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         keyboard = [[InlineKeyboardButton("🔙 للرسايل", callback_data="show_messages")]]
         await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard))
 
+    elif query.data == "show_deleted":
+        if not deleted_messages:
+            await query.edit_message_text(
+                "لسه محدش مسح حاجة 😂",
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 رجوع", callback_data="back")]])
+            )
+            return
+        text = "\n\n---\n\n".join(deleted_messages[-5:])
+        await query.edit_message_text(
+            f"الرسايل اللي اتمسحت:\n\n{text}",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 رجوع", callback_data="back")]])
+        )
+
     elif query.data == "ask_id":
         waiting_for_id = True
         await query.edit_message_text(
@@ -214,6 +268,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif query.data == "back":
         keyboard = [
             [InlineKeyboardButton("📩 الرسايل", callback_data="show_messages")],
+            [InlineKeyboardButton("👻 الرسايل اللي اتمسحت", callback_data="show_deleted")],
             [InlineKeyboardButton("👤 فتح ملف بالايدي", callback_data="ask_id")]
         ]
         await query.edit_message_text(
@@ -222,7 +277,9 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
 
 async def run_secretary():
+    global secretary_bot_instance
     app_bot = ApplicationBuilder().token(SECRETARY_TOKEN).build()
+    secretary_bot_instance = app_bot
     app_bot.add_handler(CommandHandler("start", start_secretary))
     app_bot.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_badaa))
     app_bot.add_handler(CallbackQueryHandler(button_handler))
