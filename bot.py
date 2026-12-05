@@ -3,6 +3,7 @@ import asyncio
 import threading
 import random
 import re
+import time
 from datetime import datetime
 from telethon import TelegramClient, events
 from telethon.sessions import StringSession
@@ -20,6 +21,7 @@ SECRETARY_TOKEN = os.environ.get("SECRETARY_BOT_TOKEN")
 OWNER_ID = int(os.environ.get("OWNER_ID", "0"))
 
 app = Flask(__name__)
+
 @app.route('/')
 def home():
     return "انا Online"
@@ -31,6 +33,7 @@ deleted_messages = []
 secretary_bot_instance = None
 known_users = {}
 conversations = {}
+hamza_active = {}
 
 FOOTER = "\n\n---\n🤖 ده رد تلقائي، تم تطويره من حمزه"
 
@@ -45,82 +48,130 @@ def clean_text(text):
 
 def get_conversation_reply(user_id, raw_text, name):
     t = clean_text(raw_text)
-    # فتح كلام - نقط وكلام قصير
     if raw_text.strip() in [".", "..", "...", "....", "؟", "؟؟", "!", "!!", "ها", "مم", "امم"]:
-        return random.choice([f"ها يا {name}؟ 😂 عايز تقول ايه؟", f"نعم؟ 😅 شكلك عايز تقول حاجة ومكسوف", f"ها؟ 👀 بتبعت نقط ليه، احكي", f"ايوة يا {name}، سامعك، قول عايز ايه؟", f"... وبعدين؟ 😂 كمل"]) + FOOTER
+        return random.choice([
+            f"ها يا {name}؟ 😂 عايز تقول ايه؟",
+            f"نعم؟ 😅 شكلك عايز تقول حاجة ومكسوف",
+            f"ها؟ 👀 بتبعت نقط ليه، احكي",
+            f"ايوة يا {name}، سامعك، قول عايز ايه؟",
+            f"... وبعدين؟ 😂 كمل"
+        ]) + FOOTER
     if user_id not in conversations:
         conversations[user_id] = {"stage": 0, "history": []}
     conversations[user_id]["history"].append(t)
     if len(conversations[user_id]["history"]) > 5:
         conversations[user_id]["history"].pop(0)
-    hist = " ".join(conversations[user_id]["history"])
 
-    # باي
     if any(k in t for k in ["باي", "هقفل", "همشي", "مع السلامه", "تصبح", "هروح"]):
         conversations[user_id]["stage"] = 0
-        return random.choice([f"ماشي يا {name}، خد بالك من نفسك، وحمزه هيرد عليك اول ما يفضى. 👋", f"ماشي، سلام يا {name}، متتأخرش عليا 😂"]) + FOOTER
-    # شتيمة وغضب - اول حاجة عشان متتلخبطش مع باقي الكلام
+        return random.choice([
+            f"ماشي يا {name}، خد بالك من نفسك، وحمزه هيرد عليك اول ما يفضى. 👋",
+            f"ماشي، سلام يا {name}، متتأخرش عليا 😂"
+        ]) + FOOTER
     if any(k in t for k in ["غبي", "اهبل", "زفت", "كلب", "حمار", "غور", "بكرهك", "قرف"]):
-        return random.choice([f"ايه يا {name}؟ ليه كده؟ روق بس، احكيلي مالك 😅", f"خلاص خلاص، اهدى يا {name}، ايه اللي حصل؟"]) + FOOTER
-    # حب - كلمة مفتاحية بحب، وحش، قلب
+        return random.choice([
+            f"ايه يا {name}؟ ليه كده؟ روق بس، احكيلي مالك 😅",
+            f"خلاص خلاص، اهدى يا {name}، ايه اللي حصل؟"
+        ]) + FOOTER
     if any(k in t for k in ["بحب", "وحش", "مشتاق", "قلب", "حبيب", "عمري", "روح"]):
-        return random.choice([f"وانت كمان يا {name}، وحشتني والله ❤️ عامل اي؟", f"ياااا، الكلام الحلو ده، وانت كمان يا {name} ❤️", f"قلبي يا ناس، {name} بيقول بحبك 😂❤️"]) + FOOTER
-    # زعل - كلمة مفتاحية زعل، متضايق، مخنوق، تعبان
+        return random.choice([
+            f"وانت كمان يا {name}، وحشتني والله ❤️ عامل اي؟",
+            f"ياااا، الكلام الحلو ده، وانت كمان يا {name} ❤️",
+            f"قلبي يا ناس، {name} بيقول بحبك 😂❤️"
+        ]) + FOOTER
     if any(k in t for k in ["زعل", "متضايق", "مخنوق", "تعبان", "مكتئب", "حزين", "عيط", "ببكي", "زهق", "ملل"]):
-        return random.choice([f"مالك يا {name}؟ احكيلي، انا سامعك، وحمزه هيرد عليك اول ما يفضى. 🫂", f"ليه كده يا {name}؟ ايه اللي مزعلك؟ احكيلي"]) + FOOTER
-    # فلوس وشغل - لو فيها عامل + شغل، يفهم انها شغل مش عامل اي
+        return random.choice([
+            f"مالك يا {name}؟ احكيلي، انا سامعك، وحمزه هيرد عليك اول ما يفضى. 🫂",
+            f"ليه كده يا {name}؟ ايه اللي مزعلك؟ احكيلي"
+        ]) + FOOTER
     if "شغل" in t or "فلوس" in t or "مصلحه" in t or "راتب" in t or "دين" in t:
-        return random.choice([f"تمام يا {name}، فهمتك، احكيلي عايز اي في الشغل / الفلوس، وحمزه هيرد عليك. 💼", f"ماشي يا {name}، قولي محتاج اي في الشغل؟"]) + FOOTER
-    # عامل - الكلمة المفتاحية اللي انت قولت عليها
+        return random.choice([
+            f"تمام يا {name}، فهمتك، احكيلي عايز اي في الشغل / الفلوس، وحمزه هيرد عليك. 💼",
+            f"ماشي يا {name}، قولي محتاج اي في الشغل؟"
+        ]) + FOOTER
     if "عامل" in t:
-        return random.choice([f"الحمدلله تمام يا {name}، انت عامل اي؟ 🪐", f"تمام يا {name}، انت عامل اي؟ طمني عليك", f"الحمدلله، ماشي الحال يا {name}، انت عامل اي؟"]) + FOOTER
-    # ازيك - كلمة مفتاحية
+        return random.choice([
+            f"الحمدلله تمام يا {name}، انت عامل اي؟ 🪐",
+            f"تمام يا {name}، انت عامل اي؟ طمني عليك",
+            f"الحمدلله، ماشي الحال يا {name}، انت عامل اي؟"
+        ]) + FOOTER
     if "ازيك" in t or "اخبار" in t:
-        return random.choice([f"اهلا يا {name}، عامل اي؟ طمني عليك 🪐", f"اهلا اهلا، نورت يا {name}، عامل اي؟"]) + FOOTER
-    # سلام - كلمة مفتاحية
+        return random.choice([
+            f"اهلا يا {name}، عامل اي؟ طمني عليك 🪐",
+            f"اهلا اهلا، نورت يا {name}، عامل اي؟"
+        ]) + FOOTER
     if "سلام" in t or "هاي" in t or "هلو" in t or "اهلا" in t:
-        return random.choice([f"اهلا يا {name}، عامل اي؟", f"هلا والله، عامل اي يا {name}؟"]) + FOOTER
-    # صباح مساء
+        return random.choice([
+            f"اهلا يا {name}، عامل اي؟",
+            f"هلا والله، عامل اي يا {name}؟"
+        ]) + FOOTER
     if "صباح" in t or "مساء" in t:
-        return random.choice([f"صباحك / مساءك فل يا {name}، عامل اي؟ 🌞", f"اهلا يا {name}، يومك عامل اي؟"]) + FOOTER
-    # شكر
+        return random.choice([
+            f"صباحك / مساءك فل يا {name}، عامل اي؟ 🌞",
+            f"اهلا يا {name}، يومك عامل اي؟"
+        ]) + FOOTER
     if "شكر" in t or "تسلم" in t or "ميرسي" in t:
-        return random.choice([f"العفو يا {name}، اي وقت 🤍", f"حبيبي يا {name}، ده واجبي 😂"]) + FOOTER
-    # هزار
+        return random.choice([
+            f"العفو يا {name}، اي وقت 🤍",
+            f"حبيبي يا {name}، ده واجبي 😂"
+        ]) + FOOTER
     if "ههه" in t or "ضحك" in t or "😂" in raw_text:
-        return random.choice([f"😂😂 بتضحك على اي؟ احكيلي", f"😂😂 فصلتني يا {name}، كمل"]) + FOOTER
-    # اكل
+        return random.choice([
+            f"😂😂 بتضحك على اي؟ احكيلي",
+            f"😂😂 فصلتني يا {name}، كمل"
+        ]) + FOOTER
     if "اكل" in t or "جعان" in t or "فطار" in t or "غدا" in t or "عشا" in t:
-        return random.choice([f"جعان يا {name}؟ 😂 روح كل، انا كمان جعان", f"اكل اي النهاردة يا {name}؟"]) + FOOTER
-    # نوم
+        return random.choice([
+            f"جعان يا {name}؟ 😂 روح كل، انا كمان جعان",
+            f"اكل اي النهاردة يا {name}؟"
+        ]) + FOOTER
     if "نوم" in t or "نعسان" in t or "هنام" in t or "صحيت" in t or "سهران" in t:
-        return random.choice([f"نام يا {name}، انت سهران ليه؟ 😴", f"سهران ليه يا {name}؟"]) + FOOTER
-    # دراسة
+        return random.choice([
+            f"نام يا {name}، انت سهران ليه؟ 😴",
+            f"سهران ليه يا {name}؟"
+        ]) + FOOTER
     if "مذاكره" in t or "امتحان" in t or "دراسه" in t or "كليه" in t or "مدرسه" in t:
-        return random.choice([f"ربنا معاك يا {name} في الدراسة، عملت اي؟ 📚", f"شد حيلك يا {name}، هتنجح ان شاء الله 💪"]) + FOOTER
-    # كورة والعاب
+        return random.choice([
+            f"ربنا معاك يا {name} في الدراسة، عملت اي؟ 📚",
+            f"شد حيلك يا {name}، هتنجح ان شاء الله 💪"
+        ]) + FOOTER
     if "كوره" in t or "اهلي" in t or "زمالك" in t or "ماتش" in t or "لعبه" in t or "ببجي" in t or "جيم" in t:
-        return random.choice([f"اي يا {name}، بتلعب اي؟ ⚽", f"يالا نلعب يا {name}، انت جاهز؟ 🎮"]) + FOOTER
-    # فينك
+        return random.choice([
+            f"اي يا {name}، بتلعب اي؟ ⚽",
+            f"يالا نلعب يا {name}، انت جاهز؟ 🎮"
+        ]) + FOOTER
     if "فينك" in t or "انت فين" in t or "مختفي" in t or "مبترد" in t:
-        return random.choice([f"انا موجود اهو يا {name}، بس مشغول شوية وهرد عليك. 🪐", f"موجود يا {name}، متقلقش، هرد عليك"]) + FOOTER
-    # سؤال - لو فيها ؟ او كلمة ليه ازاي امتى فين مين اي
+        return random.choice([
+            f"انا موجود اهو يا {name}، بس مشغول شوية وهرد عليك. 🪐",
+            f"موجود يا {name}، متقلقش، هرد عليك"
+        ]) + FOOTER
     if "؟" in raw_text or "?" in raw_text or any(k in t for k in ["ليه", "ازاي", "امتي", "فين", "مين", "اي"]):
-        return random.choice([f"سؤال حلو يا {name}، انا سجلته وحمزه هيرد عليك فيه. فيه حاجة تانية؟", f"تمام يا {name}، فهمت سؤالك، حمزه هيرد عليك فيه اول ما يفضى"]) + FOOTER
-    # صور
+        return random.choice([
+            f"سؤال حلو يا {name}، انا سجلته وحمزه هيرد عليك فيه. فيه حاجة تانية؟",
+            f"تمام يا {name}، فهمت سؤالك، حمزه هيرد عليك فيه اول ما يفضى"
+        ]) + FOOTER
     if "صوره" in t or "فيديو" in t or "ابعت" in t or "وريني" in t:
-        return random.choice([f"تمام يا {name}، ابعت وانا هشوفها اول ما افضى. 📸", f"ابعت يا {name}، مستنيك"]) + FOOTER
-    # دين
+        return random.choice([
+            f"تمام يا {name}، ابعت وانا هشوفها اول ما افضى. 📸",
+            f"ابعت يا {name}، مستنيك"
+        ]) + FOOTER
     if "صلاه" in t or "ربنا" in t or "دعاء" in t:
-        return random.choice([f"ربنا يكرمك يا {name} 🤲", f"ان شاء الله خير يا {name}، ربنا معاك"]) + FOOTER
-    # عام - بيكمل المحادثة
-    return random.choice([f"تمام يا {name}، فهمتك، كمل، انا سامعك، وحمزه هيرد عليك اول ما يفضى. 👂", f"ايوة يا {name}، كمل، انا معاك", f"تمام، احكيلي كمان يا {name}"]) + FOOTER
+        return random.choice([
+            f"ربنا يكرمك يا {name} 🤲",
+            f"ان شاء الله خير يا {name}، ربنا معاك"
+        ]) + FOOTER
+    return random.choice([
+        f"تمام يا {name}، فهمتك، كمل، انا سامعك، وحمزه هيرد عليك اول ما يفضى. 👂",
+        f"ايوة يا {name}، كمل، انا معاك",
+        f"تمام، احكيلي كمان يا {name}"
+    ]) + FOOTER
 
 async def telegram_main():
     client = TelegramClient(StringSession(SESSION), API_ID, API_HASH)
     await client.start()
     me = await client.get_me()
     print(f"متصل: {me.first_name}")
+
     async def keep_online():
         while True:
             try:
@@ -129,17 +180,48 @@ async def telegram_main():
                 pass
             await asyncio.sleep(30)
     asyncio.create_task(keep_online())
+
+    @client.on(events.NewMessage(outgoing=True))
+    async def my_message_handler(event):
+        if not event.is_private:
+            return
+        try:
+            hamza_active[event.chat_id] = time.time()
+            print(f"حمزه بيتكلم مع {event.chat_id} - الرد التلقائي واقف")
+        except Exception:
+            pass
+
     @client.on(events.NewMessage(incoming=True))
     async def handler(event):
-        if event.out: return
-        if not event.is_private: return
-        if event.message.action is not None: return
+        if event.out:
+            return
+        if not event.is_private:
+            return
+        if event.message.action is not None:
+            return
         sender = await event.get_sender()
-        if sender is None or sender.bot: return
-        if sender.id == 777000: return
+        if sender is None or sender.bot:
+            return
+        if sender.id == 777000:
+            return
+        if sender.id in hamza_active:
+            last_my_msg = time.time() - hamza_active[sender.id]
+            if last_my_msg < 300:
+                print(f"حمزه فاتح مع {sender.first_name} - مش هرد")
+                return
+            else:
+                del hamza_active[sender.id]
         now = datetime.now()
         time_str = now.strftime("%Y-%m-%d %H:%M:%S")
-        messages_db.append({"msg_id": event.message.id, "name": sender.first_name or "بدون اسم", "username": f"@{sender.username}" if sender.username else "مفيش يوزر", "user_id": sender.id, "text": event.raw_text or "(رسالة مش نص)", "time": time_str, "read": False})
+        messages_db.append({
+            "msg_id": event.message.id,
+            "name": sender.first_name or "بدون اسم",
+            "username": f"@{sender.username}" if sender.username else "مفيش يوزر",
+            "user_id": sender.id,
+            "text": event.raw_text or "(رسالة مش نص)",
+            "time": time_str,
+            "read": False
+        })
         if len(messages_db) > 50:
             messages_db.pop(0)
         try:
@@ -147,7 +229,12 @@ async def telegram_main():
         except Exception:
             return
         try:
-            await client(SendReactionRequest(peer=chat, msg_id=event.message.id, reaction=[ReactionEmoji(emoticon='⚡')], big=True))
+            await client(SendReactionRequest(
+                peer=chat,
+                msg_id=event.message.id,
+                reaction=[ReactionEmoji(emoticon='⚡')],
+                big=True
+            ))
         except Exception as e:
             print(f"مشكلة في الريأكشن: {e}")
         sender_id = event.sender_id
@@ -161,6 +248,7 @@ async def telegram_main():
             await asyncio.sleep(4)
         reply_text = get_conversation_reply(sender_id, event.raw_text or "", sender.first_name or "صاحبي")
         await event.reply(f"<b>{reply_text}</b>", parse_mode='html')
+
     @client.on(events.MessageDeleted)
     async def deleted_handler(event):
         for deleted_id in event.deleted_ids:
@@ -174,6 +262,7 @@ async def telegram_main():
                         except Exception:
                             pass
                     break
+
     @client.on(events.UserUpdate)
     async def ghost_handler(event):
         try:
@@ -185,7 +274,12 @@ async def telegram_main():
             username = f"@{user.username}" if user.username else "مفيش يوزر"
             bio = getattr(user, 'about', '') or ""
             if uid not in known_users:
-                known_users[uid] = {"name": name, "username": username, "bio": bio, "photo_id": getattr(user.photo, 'photo_id', None) if user.photo else None}
+                known_users[uid] = {
+                    "name": name,
+                    "username": username,
+                    "bio": bio,
+                    "photo_id": getattr(user.photo, 'photo_id', None) if user.photo else None
+                }
                 return
             old = known_users[uid]
             if old["name"] != name:
@@ -237,13 +331,15 @@ async def telegram_main():
                         pass
         except Exception:
             pass
+
     await client.run_until_disconnected()
 
 def run_telegram():
     asyncio.run(telegram_main())
 
 async def start_secretary(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if update.effective_user.id != OWNER_ID: return
+    if update.effective_user.id != OWNER_ID:
+        return
     keyboard = [
         [InlineKeyboardButton("📩 الرسايل", callback_data="show_messages")],
         [InlineKeyboardButton("👻 الرسايل اللي اتمسحت", callback_data="show_deleted")],
@@ -253,7 +349,8 @@ async def start_secretary(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def handle_badaa(update: Update, context: ContextTypes.DEFAULT_TYPE):
     global waiting_for_id
-    if update.effective_user.id != OWNER_ID: return
+    if update.effective_user.id != OWNER_ID:
+        return
     text = update.message.text.strip()
     if waiting_for_id and text.isdigit():
         waiting_for_id = False
@@ -268,7 +365,8 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     global waiting_for_id
     query = update.callback_query
     await query.answer()
-    if query.from_user.id != OWNER_ID: return
+    if query.from_user.id != OWNER_ID:
+        return
     if query.data == "show_messages":
         if not messages_db:
             await query.edit_message_text("لسه مفيش رسايل وصلت.")
