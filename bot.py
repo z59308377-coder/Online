@@ -5,8 +5,6 @@ from datetime import datetime
 from telethon import TelegramClient, events
 from telethon.sessions import StringSession
 from telethon.tl.functions.account import UpdateStatusRequest
-from telethon.tl.functions.messages import SendReactionRequest
-from telethon.tl.types import ReactionEmoji
 from flask import Flask
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import ApplicationBuilder, CommandHandler, MessageHandler, CallbackQueryHandler, ContextTypes, filters
@@ -18,6 +16,7 @@ SECRETARY_TOKEN = os.environ.get("SECRETARY_BOT_TOKEN")
 OWNER_ID = int(os.environ.get("OWNER_ID", "0"))
 
 app = Flask(__name__)
+
 @app.route('/')
 def home():
     return "انا Online"
@@ -35,9 +34,10 @@ async def telegram_main():
         while True:
             try:
                 await client(UpdateStatusRequest(offline=False))
-            except:
+            except Exception:
                 pass
             await asyncio.sleep(30)
+
     asyncio.create_task(keep_online())
 
     @client.on(events.NewMessage(incoming=True))
@@ -46,8 +46,6 @@ async def telegram_main():
             return
         if not event.is_private:
             return
-
-        # لو رسالة خدمة زي انضم فلان، تجاهلها
         if event.message.action is not None:
             return
 
@@ -57,7 +55,6 @@ async def telegram_main():
         if sender.id == 777000:
             return
 
-        # 1. احفظ الرسالة فورا في السكرتير
         now = datetime.now()
         time_str = now.strftime("%Y-%m-%d %H:%M:%S")
         messages_db.append({
@@ -72,20 +69,15 @@ async def telegram_main():
 
         try:
             chat = await event.get_input_chat()
-        except:
+        except Exception:
             return
 
-        # 2. اعمل ريأكشن 🤌 على الرسالة
         try:
-            await client(SendReactionRequest(
-                peer=chat,
-                msg_id=event.message.id,
-                reaction=[ReactionEmoji(emoticon='🤌')]
-            ))
-        except:
-            pass
+            await event.message.react('🤌')
+            print("عملت ريأكشن 🤌")
+        except Exception as e:
+            print(f"مشكلة في الريأكشن: {e}")
 
-        # 3. typing + رد تلقائي
         sender_id = event.sender_id
         loop_time = asyncio.get_event_loop().time()
         if sender_id in last_reply and loop_time - last_reply[sender_id] < 300:
@@ -108,7 +100,10 @@ async def start_secretary(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != OWNER_ID:
         return
     keyboard = [[InlineKeyboardButton("📩 الرسايل", callback_data="show_messages")]]
-    await update.message.reply_text("اهلا انا البوت سكرتير 🤖\nشوف الرسايل اللي جاتلك", reply_markup=InlineKeyboardMarkup(keyboard))
+    await update.message.reply_text(
+        "اهلا انا البوت سكرتير 🤖\nشوف الرسايل اللي جاتلك",
+        reply_markup=InlineKeyboardMarkup(keyboard)
+    )
 
 async def handle_badaa(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != OWNER_ID:
@@ -146,17 +141,21 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif query.data.startswith("info_"):
         idx = int(query.data.split("_")[1])
         m = messages_db[idx]
-        text = f"👤 الاسم: {m['name']}\n🔗 اليوزر: {m['username']}\n🆔 الايدي: {m['user_id']}"
-        # زرار يفتح ملف الشخص بالايدي مش باليوزر
-        keyboard = [
-            [InlineKeyboardButton("📂 افتح ملفه", url=f"tg://user?id={m['user_id']}")],
-            [InlineKeyboardButton("🔙 للرسايل", callback_data="show_messages")]
-        ]
-        await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard))
+        text = (
+            f"👤 الاسم: {m['name']}\n"
+            f"🔗 اليوزر: {m['username']}\n"
+            f"🆔 الايدي: {m['user_id']}\n\n"
+            f"📂 <a href=\"tg://user?id={m['user_id']}\">افتح ملفه</a>"
+        )
+        keyboard = [[InlineKeyboardButton("🔙 للرسايل", callback_data="show_messages")]]
+        await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='HTML')
 
     elif query.data == "back":
         keyboard = [[InlineKeyboardButton("📩 الرسايل", callback_data="show_messages")]]
-        await query.edit_message_text("اهلا انا البوت سكرتير 🤖\nشوف الرسايل اللي جاتلك", reply_markup=InlineKeyboardMarkup(keyboard))
+        await query.edit_message_text(
+            "اهلا انا البوت سكرتير 🤖\nشوف الرسايل اللي جاتلك",
+            reply_markup=InlineKeyboardMarkup(keyboard)
+        )
 
 async def run_secretary():
     app_bot = ApplicationBuilder().token(SECRETARY_TOKEN).build()
@@ -165,7 +164,7 @@ async def run_secretary():
     app_bot.add_handler(CallbackQueryHandler(button_handler))
     await app_bot.initialize()
     await app_bot.start()
-    await app_bot.updater.start_polling()
+    await app_bot.updater.start_polling(drop_pending_updates=True)
     while True:
         await asyncio.sleep(3600)
 
