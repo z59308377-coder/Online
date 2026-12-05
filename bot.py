@@ -34,6 +34,7 @@ secretary_bot_instance = None
 known_users = {}
 conversations = {}
 hamza_active = {}
+MY_ID = 0  # ده ايدي حسابك انت، هنملاه اول ما البوت يشتغل
 
 FOOTER = "\n\n---\n🤖 ده رد تلقائي، تم تطويره من حمزه"
 
@@ -167,10 +168,12 @@ def get_conversation_reply(user_id, raw_text, name):
     ]) + FOOTER
 
 async def telegram_main():
+    global MY_ID
     client = TelegramClient(StringSession(SESSION), API_ID, API_HASH)
     await client.start()
     me = await client.get_me()
-    print(f"متصل: {me.first_name}")
+    MY_ID = me.id
+    print(f"متصل: {me.first_name} - ايدي حسابي: {MY_ID}")
 
     async def keep_online():
         while True:
@@ -187,7 +190,6 @@ async def telegram_main():
             return
         try:
             hamza_active[event.chat_id] = time.time()
-            print(f"حمزه بيتكلم مع {event.chat_id} - الرد التلقائي واقف")
         except Exception:
             pass
 
@@ -204,10 +206,11 @@ async def telegram_main():
             return
         if sender.id == 777000:
             return
+        if sender.id == MY_ID:
+            return
         if sender.id in hamza_active:
             last_my_msg = time.time() - hamza_active[sender.id]
             if last_my_msg < 300:
-                print(f"حمزه فاتح مع {sender.first_name} - مش هرد")
                 return
             else:
                 del hamza_active[sender.id]
@@ -268,6 +271,11 @@ async def telegram_main():
         try:
             user = await event.get_user()
             if user is None or user.bot or user.id == 777000:
+                return
+            # ===== التصليح هنا: لو ده حسابك انت، تجاهله خالص =====
+            if user.id == MY_ID:
+                return
+            if user.id == OWNER_ID and OWNER_ID == MY_ID:
                 return
             uid = user.id
             name = user.first_name or "بدون اسم"
