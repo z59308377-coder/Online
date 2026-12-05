@@ -5,6 +5,8 @@ from datetime import datetime
 from telethon import TelegramClient, events
 from telethon.sessions import StringSession
 from telethon.tl.functions.account import UpdateStatusRequest
+from telethon.tl.functions.messages import SendReactionRequest
+from telethon.tl.types import ReactionEmoji
 from flask import Flask
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import ApplicationBuilder, CommandHandler, MessageHandler, CallbackQueryHandler, ContextTypes, filters
@@ -20,7 +22,6 @@ app = Flask(__name__)
 def home():
     return "انا Online"
 
-# هنا بنحفظ الرسايل، حتى لو اتمسحت هتفضل هنا
 messages_db = []
 last_reply = {}
 
@@ -46,31 +47,45 @@ async def telegram_main():
         if not event.is_private:
             return
 
+        # لو رسالة خدمة زي انضم فلان، تجاهلها
+        if event.message.action is not None:
+            return
+
         sender = await event.get_sender()
         if sender is None or sender.bot:
             return
+        if sender.id == 777000:
+            return
 
-        # 1. احفظ الرسالة فورا في السكرتير، قبل أي حاجة
-        # حتى لو مسحها بعد ثانية، هتفضل محفوظة هنا
+        # 1. احفظ الرسالة فورا في السكرتير
         now = datetime.now()
-        time_str = now.strftime("%Y-%m-%d %H:%M:%S")  # بالتاريخ والثانية
+        time_str = now.strftime("%Y-%m-%d %H:%M:%S")
         messages_db.append({
             "name": sender.first_name or "بدون اسم",
             "username": f"@{sender.username}" if sender.username else "مفيش يوزر",
             "user_id": sender.id,
-            "text": event.raw_text or "(رسالة مش نص - صورة / فويس / ملف)",
+            "text": event.raw_text or "(رسالة مش نص)",
             "time": time_str,
         })
-        # خلي آخر 50 رسالة بس عشان الذاكرة
         if len(messages_db) > 50:
             messages_db.pop(0)
 
-        # 2. الرد التلقائي
         try:
             chat = await event.get_input_chat()
         except:
             return
 
+        # 2. اعمل ريأكشن 🤌 على الرسالة
+        try:
+            await client(SendReactionRequest(
+                peer=chat,
+                msg_id=event.message.id,
+                reaction=[ReactionEmoji(emoticon='🤌')]
+            ))
+        except:
+            pass
+
+        # 3. typing + رد تلقائي
         sender_id = event.sender_id
         loop_time = asyncio.get_event_loop().time()
         if sender_id in last_reply and loop_time - last_reply[sender_id] < 300:
@@ -82,28 +97,18 @@ async def telegram_main():
         async with client.action(chat, 'typing'):
             await asyncio.sleep(4)
 
-        # الرسالة الجديدة بخط عريض
         await event.reply("<b>أنا مشغول شوية دلوقتي،\n\nبس رسالتك في مكانها وهرد عليك. 🪐🤖</b>", parse_mode='html')
-
-    # لو حد مسح رسالة، احنا مش هنمسحها من عندنا، هتفضل محفوظة
-    @client.on(events.MessageDeleted)
-    async def deleted_handler(event):
-        pass
 
     await client.run_until_disconnected()
 
 def run_telegram():
     asyncio.run(telegram_main())
 
-# ---------- بوت السكرتير ----------
 async def start_secretary(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != OWNER_ID:
         return
     keyboard = [[InlineKeyboardButton("📩 الرسايل", callback_data="show_messages")]]
-    await update.message.reply_text(
-        "اهلا انا البوت سكرتير 🤖\nشوف الرسايل اللي جاتلك",
-        reply_markup=InlineKeyboardMarkup(keyboard)
-    )
+    await update.message.reply_text("اهلا انا البوت سكرتير 🤖\nشوف الرسايل اللي جاتلك", reply_markup=InlineKeyboardMarkup(keyboard))
 
 async def handle_badaa(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_user.id != OWNER_ID:
@@ -121,7 +126,6 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not messages_db:
             await query.edit_message_text("لسه مفيش رسايل وصلت.")
             return
-        # كل رسالة ليها زرارين: الاسم + معلوماته
         keyboard = []
         for idx, m in enumerate(reversed(messages_db)):
             real_idx = len(messages_db) - 1 - idx
@@ -143,7 +147,11 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         idx = int(query.data.split("_")[1])
         m = messages_db[idx]
         text = f"👤 الاسم: {m['name']}\n🔗 اليوزر: {m['username']}\n🆔 الايدي: {m['user_id']}"
-        keyboard = [[InlineKeyboardButton("🔙 للرسايل", callback_data="show_messages")]]
+        # زرار يفتح ملف الشخص بالايدي مش باليوزر
+        keyboard = [
+            [InlineKeyboardButton("📂 افتح ملفه", url=f"tg://user?id={m['user_id']}")],
+            [InlineKeyboardButton("🔙 للرسايل", callback_data="show_messages")]
+        ]
         await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard))
 
     elif query.data == "back":
