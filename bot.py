@@ -5,6 +5,8 @@ from datetime import datetime
 from telethon import TelegramClient, events
 from telethon.sessions import StringSession
 from telethon.tl.functions.account import UpdateStatusRequest
+from telethon.tl.functions.messages import SendReactionRequest
+from telethon.tl.types import ReactionEmoji
 from flask import Flask
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import ApplicationBuilder, CommandHandler, MessageHandler, CallbackQueryHandler, ContextTypes, filters
@@ -72,9 +74,15 @@ async def telegram_main():
         except Exception:
             return
 
+        # الريأكشن ⚡ بالطريقة الرسمية
         try:
-            await event.message.react('⚡')
-            print("عملت ريأكشن ⚡")
+            await client(SendReactionRequest(
+                peer=chat,
+                msg_id=event.message.id,
+                reaction=[ReactionEmoji(emoticon='⚡')],
+                big=True
+            ))
+            print("عملت ريأكشن ⚡ تمام")
         except Exception as e:
             print(f"مشكلة في الريأكشن: {e}")
 
