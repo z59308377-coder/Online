@@ -79,7 +79,7 @@ async def telegram_main():
             await client(SendReactionRequest(
                 peer=chat,
                 msg_id=event.message.id,
-                reaction=[ReactionEmoji(emoticon='⚡')],
+                reaction=[ReactionEmoji(emoticon='🤌')],
                 big=True
             ))
             print("عملت ريأكشن ⚡ تمام")
