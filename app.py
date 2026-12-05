@@ -29,7 +29,6 @@ def init_db():
         except Exception as e:
             print("❌ Mongo error:", e)
 
-# بنشغل الاتصال
 init_db()
 
 def save_data(data):
@@ -42,13 +41,13 @@ def load_data():
     return {}
 
 # ==========================================
-# الاتصال المباشر بالحساب (بدل الخلفية)
+# نظام الاتصال بالحساب (الخلفية)
 # ==========================================
 active_client = None
+last_ping_time = 0
 
-def ensure_connected():
-    """دالة بتتأكد إن الحساب متصل، وبتشغله لو مش شغال"""
-    global active_client
+def ensure_connected(force=False):
+    global active_client, last_ping_time
     try:
         if collection is None:
             init_db()
@@ -69,18 +68,20 @@ def ensure_connected():
                 active_client = TelegramClient(StringSession(session_str), api_id, api_hash)
                 active_client.connect()
                 print("✅ Telegram Client Connected!")
+                last_ping_time = time.time()
             
-            # التأكد إنه بيستقبل رسائل ويفضل أونلاين
+            # لو متصل، هنبعت ping كل 30 ثانية عشان يفضل صاحي
             if active_client.is_connected():
-                try:
-                    active_client.loop.run_until_complete(active_client.catch_up())
-                except:
-                    pass
+                if force or (time.time() - last_ping_time > 30):
+                    try:
+                        active_client.loop.run_until_complete(active_client.catch_up())
+                        last_ping_time = time.time()
+                    except Exception as e:
+                        print("Ping error:", e)
     except Exception as e:
         print("❌ Connection Error:", e)
         active_client = None
 
-# كل ما حد يفتح أي صفحة في الموقع، الكود ده بيتنفذ ويشغل الحساب
 @app.before_request
 def before_request():
     ensure_connected()
@@ -303,6 +304,12 @@ def success():
 @app.route("/keepalive")
 def keepalive():
     return "OK", 200
+
+# راوت جديد عشان تجبر السيرفر يتصل
+@app.route("/start_online")
+def start_online():
+    ensure_connected(force=True)
+    return "Trying to connect... Check /status in 5 seconds", 200
 
 @app.route("/status")
 def status():
