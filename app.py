@@ -42,61 +42,48 @@ def load_data():
     return {}
 
 # ==========================================
-# الخلفية 24/7 (ماسكة الحساب أونلاين)
+# الاتصال المباشر بالحساب (بدل الخلفية)
 # ==========================================
 active_client = None
 
-def start_background():
+def ensure_connected():
+    """دالة بتتأكد إن الحساب متصل، وبتشغله لو مش شغال"""
     global active_client
-    print("🚀 Background Thread Started...")
-    time.sleep(5) # استنى السيرفر ياخد نفسه
-    
-    while True:
-        try:
-            # لو الداتا بيز فصلت، نحاول نوصلها تاني
-            if collection is None:
-                init_db()
-                time.sleep(5)
-                continue
-
-            data = load_data()
-            if data and data.get("is_active") and data.get("session_string"):
-                api_id = data.get("api_id")
-                api_hash = data.get("api_hash")
-                session_str = data.get("session_string")
-                
-                # لو العميل مش موجود أو فصل، ننشئه من جديد
-                if active_client is None or not active_client.is_connected():
-                    if active_client is not None:
-                        try: active_client.disconnect()
-                        except: pass
-                    
-                    print("🔄 Trying to connect Telegram Client...")
-                    active_client = TelegramClient(StringSession(session_str), api_id, api_hash)
-                    active_client.connect()
-                    print("✅ Telegram Client Connected!")
-                
-                # التأكد إنه شغال وبيستقبل
-                if active_client.is_connected():
-                    try:
-                        active_client.loop.run_until_complete(active_client.catch_up())
-                    except Exception as e:
-                        pass
-            else:
-                # لو مفيش جلسة محفوظة، نقفل العميل
+    try:
+        if collection is None:
+            init_db()
+            
+        data = load_data()
+        if data and data.get("is_active") and data.get("session_string"):
+            api_id = data.get("api_id")
+            api_hash = data.get("api_hash")
+            session_str = data.get("session_string")
+            
+            # لو العميل مش موجود أو قافل، نشغله
+            if active_client is None or not active_client.is_connected():
                 if active_client is not None:
                     try: active_client.disconnect()
                     except: pass
-                    active_client = None
+                
+                print("🔄 Trying to connect Telegram Client...")
+                active_client = TelegramClient(StringSession(session_str), api_id, api_hash)
+                active_client.connect()
+                print("✅ Telegram Client Connected!")
+            
+            # التأكد إنه بيستقبل رسائل ويفضل أونلاين
+            if active_client.is_connected():
+                try:
+                    active_client.loop.run_until_complete(active_client.catch_up())
+                except:
+                    pass
+    except Exception as e:
+        print("❌ Connection Error:", e)
+        active_client = None
 
-        except Exception as e:
-            print("❌ Background Error:", e)
-            active_client = None
-        
-        time.sleep(20) # كل 20 ثانية بيطمن
-
-# تشغيل الخلفية
-threading.Thread(target=start_background, daemon=True).start()
+# كل ما حد يفتح أي صفحة في الموقع، الكود ده بيتنفذ ويشغل الحساب
+@app.before_request
+def before_request():
+    ensure_connected()
 
 # ==========================================
 # صفحات الموقع (HTML)
