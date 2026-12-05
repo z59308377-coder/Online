@@ -23,7 +23,8 @@ app = Flask(__name__)
 def home():
     return "انا Online"
 
-messages_db = []
+# كل شخص ليه ليست رسايل لوحده
+users_db = {}
 last_reply = {}
 
 async def telegram_main():
@@ -59,22 +60,28 @@ async def telegram_main():
 
         now = datetime.now()
         time_str = now.strftime("%Y-%m-%d %H:%M:%S")
-        messages_db.append({
-            "name": sender.first_name or "بدون اسم",
-            "username": f"@{sender.username}" if sender.username else "مفيش يوزر",
-            "user_id": sender.id,
+        uid = sender.id
+        if uid not in users_db:
+            users_db[uid] = {
+                "name": sender.first_name or "بدون اسم",
+                "username": f"@{sender.username}" if sender.username else "مفيش يوزر",
+                "user_id": uid,
+                "messages": []
+            }
+        users_db[uid]["messages"].append({
             "text": event.raw_text or "(رسالة مش نص)",
             "time": time_str,
+            "read": False
         })
-        if len(messages_db) > 50:
-            messages_db.pop(0)
+        # خلي اخر 20 رسالة بس لكل واحد
+        if len(users_db[uid]["messages"]) > 20:
+            users_db[uid]["messages"].pop(0)
 
         try:
             chat = await event.get_input_chat()
         except Exception:
             return
 
-        # الريأكشن ⚡ بالطريقة الرسمية
         try:
             await client(SendReactionRequest(
                 peer=chat,
@@ -119,6 +126,19 @@ async def handle_badaa(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.message.text.strip() in ["بدء", "بدا", "/start"]:
         await start_secretary(update, context)
 
+def get_users_keyboard():
+    keyboard = []
+    for uid, u in users_db.items():
+        unread = sum(1 for m in u["messages"] if not m["read"])
+        total = len(u["messages"])
+        if unread > 0:
+            label = f"👤 {u['name']} - {unread} غير مقروء / {total}"
+        else:
+            label = f"✅ {u['name']} - {total} مقروء"
+        keyboard.append([InlineKeyboardButton(label, callback_data=f"user_{uid}_0")])
+    keyboard.append([InlineKeyboardButton("🔙 رجوع", callback_data="back")])
+    return keyboard
+
 async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     await query.answer()
@@ -126,37 +146,52 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     if query.data == "show_messages":
-        if not messages_db:
+        if not users_db:
             await query.edit_message_text("لسه مفيش رسايل وصلت.")
             return
-        keyboard = []
-        for idx, m in enumerate(reversed(messages_db)):
-            real_idx = len(messages_db) - 1 - idx
-            keyboard.append([
-                InlineKeyboardButton(f"👤 {m['name']}", callback_data=f"msg_{real_idx}"),
-                InlineKeyboardButton("ℹ️ معلوماته", callback_data=f"info_{real_idx}")
-            ])
-        keyboard.append([InlineKeyboardButton("🔙 رجوع", callback_data="back")])
-        await query.edit_message_text("اختار رسالة:", reply_markup=InlineKeyboardMarkup(keyboard))
+        await query.edit_message_text("اختار شخص:", reply_markup=InlineKeyboardMarkup(get_users_keyboard()))
 
-    elif query.data.startswith("msg_"):
-        idx = int(query.data.split("_")[1])
-        m = messages_db[idx]
-        text = f"👤 من: {m['name']}\n🕐 الوقت: {m['time']}\n\n💬 الرسالة:\n{m['text']}"
-        keyboard = [[InlineKeyboardButton("🔙 للرسايل", callback_data="show_messages")]]
-        await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard))
-
-    elif query.data.startswith("info_"):
-        idx = int(query.data.split("_")[1])
-        m = messages_db[idx]
+    elif query.data.startswith("user_"):
+        # user_{uid}_{index}
+        parts = query.data.split("_")
+        uid = int(parts[1])
+        idx = int(parts[2])
+        u = users_db.get(uid)
+        if not u:
+            await query.edit_message_text("الشخص ده مش موجود.")
+            return
+        msgs = u["messages"]
+        if idx < 0:
+            idx = 0
+        if idx >= len(msgs):
+            idx = len(msgs) - 1
+        # اول ما تفتح الرسالة تبقى مقروءة
+        msgs[idx]["read"] = True
+        m = msgs[idx]
+        unread = sum(1 for x in msgs if not x["read"])
+        status = "🆕 غير مقروء" if not m["read"] else "✅ مقروء"
+        # بس احنا لسه معلمينها مقروءة، فهنبين الحالة قبل التعليم؟ لا، هنبين انها بقت مقروءة
         text = (
-            f"👤 الاسم: {m['name']}\n"
-            f"🔗 اليوزر: {m['username']}\n"
-            f"🆔 الايدي: {m['user_id']}\n\n"
-            f"📂 الرابط:\n"
-            f"tg://user?id={m['user_id']}"
+            f"👤 من: {u['name']}\n"
+            f"🔗 اليوزر: {u['username']}\n"
+            f"🆔 الايدي: {u['user_id']}\n"
+            f"📩 الرسالة {idx+1} من {len(msgs)} - {status}\n"
+            f"🆕 لسه غير مقروء عندك: {unread}\n"
+            f"🕐 الوقت: {m['time']}\n\n"
+            f"💬 الرسالة:\n{m['text']}"
         )
-        keyboard = [[InlineKeyboardButton("🔙 للرسايل", callback_data="show_messages")]]
+        keyboard = []
+        # زرار التقليب
+        nav = []
+        if idx > 0:
+            nav.append(InlineKeyboardButton("◀️ اللي قبلها", callback_data=f"user_{uid}_{idx-1}"))
+        if idx < len(msgs) - 1:
+            nav.append(InlineKeyboardButton("اللي بعدها ▶️", callback_data=f"user_{uid}_{idx+1}"))
+        if nav:
+            keyboard.append(nav)
+        # زرار الدخول على ملفه - زرار حقيقي مش رابط
+        keyboard.append([InlineKeyboardButton("👤 افتح ملفه", url=f"tg://user?id={uid}")])
+        keyboard.append([InlineKeyboardButton("🔙 لكل الأشخاص", callback_data="show_messages")])
         await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard))
 
     elif query.data == "back":
