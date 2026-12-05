@@ -18,18 +18,21 @@ SECRETARY_TOKEN = os.environ.get("SECRETARY_BOT_TOKEN")
 OWNER_ID = int(os.environ.get("OWNER_ID", "0"))
 
 app = Flask(__name__)
+
 @app.route('/')
 def home():
     return "انا Online"
 
-users_db = {}
+messages_db = []
 last_reply = {}
+waiting_for_id = False
 
 async def telegram_main():
     client = TelegramClient(StringSession(SESSION), API_ID, API_HASH)
     await client.start()
     me = await client.get_me()
     print(f"متصل: {me.first_name}")
+
     async def keep_online():
         while True:
             try:
@@ -37,29 +40,46 @@ async def telegram_main():
             except Exception:
                 pass
             await asyncio.sleep(30)
+
     asyncio.create_task(keep_online())
+
     @client.on(events.NewMessage(incoming=True))
     async def handler(event):
-        if event.out: return
-        if not event.is_private: return
-        if event.message.action is not None: return
+        if event.out:
+            return
+        if not event.is_private:
+            return
+        if event.message.action is not None:
+            return
         sender = await event.get_sender()
-        if sender is None or sender.bot: return
-        if sender.id == 777000: return
+        if sender is None or sender.bot:
+            return
+        if sender.id == 777000:
+            return
         now = datetime.now()
         time_str = now.strftime("%Y-%m-%d %H:%M:%S")
-        uid = sender.id
-        if uid not in users_db:
-            users_db[uid] = {"name": sender.first_name or "بدون اسم", "username": f"@{sender.username}" if sender.username else "مفيش يوزر", "user_id": uid, "messages": []}
-        users_db[uid]["messages"].append({"text": event.raw_text or "(رسالة مش نص)", "time": time_str, "read": False})
-        if len(users_db[uid]["messages"]) > 20:
-            users_db[uid]["messages"].pop(0)
+        messages_db.append({
+            "name": sender.first_name or "بدون اسم",
+            "username": f"@{sender.username}" if sender.username else "مفيش يوزر",
+            "user_id": sender.id,
+            "text": event.raw_text or "(رسالة مش نص)",
+            "time": time_str,
+            "read": False,
+        })
+        if len(messages_db) > 50:
+            messages_db.pop(0)
         try:
             chat = await event.get_input_chat()
         except Exception:
             return
         try:
-            await client(SendReactionRequest(peer=chat, msg_id=event.message.id, reaction=[ReactionEmoji(emoticon='⚡')], big=True))
+            await client(SendReactionRequest(
+                peer=chat,
+                msg_id=event.message.id,
+                reaction=[ReactionEmoji(emoticon='⚡')],
+                big=True
+            ))
+            print("عملت ريأكشن ⚡ تمام")
         except Exception as e:
             print(f"مشكلة في الريأكشن: {e}")
         sender_id = event.sender_id
@@ -78,72 +98,128 @@ def run_telegram():
     asyncio.run(telegram_main())
 
 async def start_secretary(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if update.effective_user.id != OWNER_ID: return
-    keyboard = [[InlineKeyboardButton("📩 الرسايل", callback_data="show_messages")]]
-    await update.message.reply_text("اهلا انا البوت سكرتير 🤖\nشوف الرسايل اللي جاتلك", reply_markup=InlineKeyboardMarkup(keyboard))
+    if update.effective_user.id != OWNER_ID:
+        return
+    keyboard = [
+        [InlineKeyboardButton("📩 الرسايل", callback_data="show_messages")],
+        [InlineKeyboardButton("👤 فتح ملف بالايدي", callback_data="ask_id")]
+    ]
+    await update.message.reply_text(
+        "اهلا انا البوت سكرتير 🤖\nشوف الرسايل اللي جاتلك",
+        reply_markup=InlineKeyboardMarkup(keyboard)
+    )
 
 async def handle_badaa(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    if update.effective_user.id != OWNER_ID: return
-    if update.message.text.strip() in ["بدء", "بدا", "/start"]:
+    global waiting_for_id
+    if update.effective_user.id != OWNER_ID:
+        return
+    text = update.message.text.strip()
+    # لو مستني الايدي واتبعت رقم
+    if waiting_for_id and text.isdigit():
+        waiting_for_id = False
+        uid = text
+        # الزرار ده في رسالة لوحده، فمش هيبوظ باقي الزرار
+        keyboard = [[InlineKeyboardButton("👤 افتح ملفه", url=f"tg://user?id={uid}")]]
+        await update.message.reply_text(
+            f"تمام، ده ملف الايدي {uid}:\nدوس على الزرار اللي تحت عشان تفتحه",
+            reply_markup=InlineKeyboardMarkup(keyboard)
+        )
+        return
+    if text in ["بدء", "بدا", "/start"]:
         await start_secretary(update, context)
 
 async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    global waiting_for_id
     query = update.callback_query
     await query.answer()
-    if query.from_user.id != OWNER_ID: return
+    if query.from_user.id != OWNER_ID:
+        return
+
     if query.data == "show_messages":
-        if not users_db:
+        if not messages_db:
             await query.edit_message_text("لسه مفيش رسايل وصلت.")
             return
         keyboard = []
-        for uid, u in users_db.items():
-            unread = sum(1 for m in u["messages"] if not m["read"])
-            total = len(u["messages"])
-            if unread > 0:
-                label = f"👤 {u['name']} - {unread} غير مقروء / {total}"
+        for idx, m in enumerate(reversed(messages_db)):
+            real_idx = len(messages_db) - 1 - idx
+            if not m.get("read", False):
+                label = f"🆕 {m['name']} - غير مقروء"
             else:
-                label = f"✅ {u['name']} - {total} مقروء"
-            keyboard.append([InlineKeyboardButton(label, callback_data=f"user_{uid}_0")])
+                label = f"✅ {m['name']} - مقروء"
+            keyboard.append([
+                InlineKeyboardButton(label, callback_data=f"msg_{real_idx}"),
+                InlineKeyboardButton("ℹ️ معلوماته", callback_data=f"info_{real_idx}")
+            ])
         keyboard.append([InlineKeyboardButton("🔙 رجوع", callback_data="back")])
-        await query.edit_message_text("اختار شخص:", reply_markup=InlineKeyboardMarkup(keyboard))
-    elif query.data.startswith("user_"):
-        parts = query.data.split("_")
-        uid = int(parts[1])
-        idx = int(parts[2])
-        u = users_db.get(uid)
-        if not u:
-            await query.answer("ابعت رسالة جديدة", show_alert=True)
-            return
-        msgs = u["messages"]
-        if idx < 0: idx = 0
-        if idx >= len(msgs): idx = len(msgs) - 1
-        msgs[idx]["read"] = True
-        m = msgs[idx]
-        unread = sum(1 for x in msgs if not x["read"])
-        text = f"👤 من: {u['name']}\n🔗 اليوزر: {u['username']}\n🆔 الايدي: {u['user_id']}\n📩 الرسالة {idx+1} من {len(msgs)}\n🆕 لسه غير مقروء: {unread}\n🕐 الوقت: {m['time']}\n\n💬 الرسالة:\n{m['text']}"
+        await query.edit_message_text("اختار رسالة:", reply_markup=InlineKeyboardMarkup(keyboard))
+
+    elif query.data.startswith("msg_"):
+        idx = int(query.data.split("_")[1])
+        m = messages_db[idx]
+        m["read"] = True
+        unread = sum(1 for x in messages_db if not x.get("read", False))
+        text = f"👤 من: {m['name']}\n🕐 الوقت: {m['time']}\n📩 الحالة: مقروء ✅\n🆕 لسه غير مقروء عندك: {unread}\n\n💬 الرسالة:\n{m['text']}"
         keyboard = []
         nav = []
         if idx > 0:
-            nav.append(InlineKeyboardButton("◀️ اللي قبلها", callback_data=f"user_{uid}_{idx-1}"))
-        if idx < len(msgs) - 1:
-            nav.append(InlineKeyboardButton("اللي بعدها ▶️", callback_data=f"user_{uid}_{idx+1}"))
+            nav.append(InlineKeyboardButton("◀️ اللي قبلها", callback_data=f"msg_{idx-1}"))
+        if idx < len(messages_db) - 1:
+            nav.append(InlineKeyboardButton("اللي بعدها ▶️", callback_data=f"msg_{idx+1}"))
         if nav:
             keyboard.append(nav)
-        # مفيش زرار url خالص هنا - زرار عادي بس
-        keyboard.append([InlineKeyboardButton("👤 افتح ملفه", callback_data=f"open_{uid}")])
-        keyboard.append([InlineKeyboardButton("🔙 لكل الأشخاص", callback_data="show_messages")])
+        # زرار يرجعها غير مقروء تاني لو عايز
+        keyboard.append([InlineKeyboardButton("🔄 رجعها غير مقروء", callback_data=f"unread_{idx}")])
+        keyboard.append([InlineKeyboardButton("🔙 للرسايل", callback_data="show_messages")])
         await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard))
-    elif query.data.startswith("open_"):
-        uid = int(query.data.split("_")[1])
-        u = users_db.get(uid)
-        name = u["name"] if u else "الشخص"
-        # بيبعت رسالة جديدة، الاسم فيها بيتضغط عليه وبيفتح الملف بالايدي
-        # دي مش زرار url، دي رسالة عادية، فمش هتبوظ حاجة
-        await query.message.reply_text(f"👤 دوس على الاسم عشان تفتح ملفه:\n<a href=\"tg://user?id={uid}\">{name}</a>", parse_mode='HTML')
-        await query.answer("بعتلك ملفه 👆")
+
+    elif query.data.startswith("unread_"):
+        idx = int(query.data.split("_")[1])
+        messages_db[idx]["read"] = False
+        await query.answer("رجعتها غير مقروء ✅")
+        # ارجع للرسايل عشان تشوفها غير مقروء
+        keyboard = []
+        for i, mm in enumerate(reversed(messages_db)):
+            real_idx = len(messages_db) - 1 - i
+            if not mm.get("read", False):
+                label = f"🆕 {mm['name']} - غير مقروء"
+            else:
+                label = f"✅ {mm['name']} - مقروء"
+            keyboard.append([
+                InlineKeyboardButton(label, callback_data=f"msg_{real_idx}"),
+                InlineKeyboardButton("ℹ️ معلوماته", callback_data=f"info_{real_idx}")
+            ])
+        keyboard.append([InlineKeyboardButton("🔙 رجوع", callback_data="back")])
+        await query.edit_message_text("اختار رسالة:", reply_markup=InlineKeyboardMarkup(keyboard))
+
+    elif query.data.startswith("info_"):
+        idx = int(query.data.split("_")[1])
+        m = messages_db[idx]
+        text = (
+            f"👤 الاسم: {m['name']}\n"
+            f"🔗 اليوزر: {m['username']}\n"
+            f"🆔 الايدي: {m['user_id']}\n\n"
+            f"📂 الرابط:\n"
+            f"tg://user?id={m['user_id']}"
+        )
+        keyboard = [[InlineKeyboardButton("🔙 للرسايل", callback_data="show_messages")]]
+        await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup(keyboard))
+
+    elif query.data == "ask_id":
+        waiting_for_id = True
+        await query.edit_message_text(
+            "تمام، ارسل الID\nمثال: 7305720183",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 رجوع", callback_data="back")]])
+        )
+
     elif query.data == "back":
-        keyboard = [[InlineKeyboardButton("📩 الرسايل", callback_data="show_messages")]]
-        await query.edit_message_text("اهلا انا البوت سكرتير 🤖\nشوف الرسايل اللي جاتلك", reply_markup=InlineKeyboardMarkup(keyboard))
+        keyboard = [
+            [InlineKeyboardButton("📩 الرسايل", callback_data="show_messages")],
+            [InlineKeyboardButton("👤 فتح ملف بالايدي", callback_data="ask_id")]
+        ]
+        await query.edit_message_text(
+            "اهلا انا البوت سكرتير 🤖\nشوف الرسايل اللي جاتلك",
+            reply_markup=InlineKeyboardMarkup(keyboard)
+        )
 
 async def run_secretary():
     app_bot = ApplicationBuilder().token(SECRETARY_TOKEN).build()
